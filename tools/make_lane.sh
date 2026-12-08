@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a test lane: clean Steam copy + NewDark 1.29 + MP package, in $T2_TEST_DIR/<lane>.
-# Usage: tools/make_lane.sh <lane-name> [player-name]
+# Usage: [EDITOR=1] tools/make_lane.sh <lane-name> [player-name]
+# EDITOR=1 also unpacks editor.zip (NewDark DromEd), for building test missions (tools/testmap/).
 # Never touches the owner's Steam install; works from the workspace's local/vanilla (a copy of it) and downloads/nd129
 # (new_dark.zip, contrib.zip, mp.zip from t2_v129.zip). Workspace = $T2_WORKSPACE, default two levels above the repo.
 set -euo pipefail
@@ -16,10 +17,11 @@ nd="$ws/downloads/nd129"
 [ -e "$dst" ] && { echo "lane exists: $dst" >&2; exit 1; }
 mkdir -p "$dst"
 cp -r "$ws/local/vanilla/." "$dst/"
-python3 -I - "$nd" "$dst" <<'EOF'
+python3 -I - "$nd" "$dst" "${EDITOR:-0}" <<'EOF'
 import sys, zipfile
 nd, dst = sys.argv[1], sys.argv[2]
-for z in ("new_dark.zip", "contrib.zip", "mp.zip"):
+zips = ["new_dark.zip", "contrib.zip", "mp.zip"] + (["editor.zip"] if sys.argv[3] == "1" else [])
+for z in zips:
     zipfile.ZipFile(f"{nd}/{z}").extractall(dst)
 EOF
 # NewDark resolves resources via darkinst.cfg; point it at this lane.
