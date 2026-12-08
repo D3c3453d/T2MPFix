@@ -1,7 +1,8 @@
 """Drive Thief2MP test lanes on the Windows desktop from WSL.
 
   python3 -I lanes.py setup <stock|fixed> host:idle client1:walker   copy DLL, ini, bots; clear telemetry
-                                                                     (env MAXP=max_players, DAMAGE=damage_fix, STEER=steer_fix, NETSIM)
+                                                                     (env MAXP=max_players, DAMAGE=damage_fix, STEER=steer_fix, NETSIM,
+                                                                      FM=<name>: install that FM and start it, see fm_config)
   python3 -I lanes.py launch host client1                            start the games, place windows
   python3 -I lanes.py qa <lane> "<cmd>; <cmd>; ..."                  queue QA commands (see mod/src/qa.c)
   python3 -I lanes.py shot <lane> [name]                             screen capture of that window
@@ -11,7 +12,7 @@
   python3 -I lanes.py check_unlocked                                 fail if the Windows session is locked
   python3 -I lanes.py kill                                           stop the games started from the lanes
 """
-import os, shutil, subprocess, sys, time
+import os, re, shutil, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TEST = os.environ.get('T2_TEST_DIR')   # Windows folder with the lanes, as a WSL path
@@ -34,6 +35,34 @@ def pid_of(lane):
     return int(out[0]) if out else None
 
 
+def fm_config(d, name):
+    """FM=<name>: copy <FM_DIR>/<name> (default FM_DIR: the workspace's local/testmap) to <lane>/FMs/<name> and switch
+    cam_mod.ini to it (fm_path .\\FMs, fm <name>). Without FM: remove <lane>/FMs and comment both lines again, so the
+    lane runs the stock campaign exactly as before."""
+    ini = f'{d}/cam_mod.ini'
+    with open(ini, 'rb') as f:
+        lines = f.read().decode('latin-1').splitlines(keepends=True)
+    out = []
+    for line in lines:
+        body, end = line.rstrip('\r\n'), line[len(line.rstrip('\r\n')):]
+        if re.fullmatch(r';?fm_path \.\\FMs', body):
+            body = 'fm_path .\\FMs' if name else ';fm_path .\\FMs'
+        elif re.fullmatch(r';?fm [^ ;]+', body):
+            body = f'fm {name}' if name else ';fm TheDarkMansion'
+        out.append(body + end)
+    if out != lines:
+        with open(ini, 'wb') as f:
+            f.write(''.join(out).encode('latin-1'))
+    if os.path.isdir(f'{d}/FMs'):
+        shutil.rmtree(f'{d}/FMs')
+    if name:
+        ws = os.environ.get('T2_WORKSPACE', os.path.dirname(os.path.dirname(ROOT)))
+        src = os.path.join(os.environ.get('FM_DIR', f'{ws}/local/testmap'), name)
+        if not os.path.isfile(f'{src}/miss1.mis'):
+            sys.exit(f'FM={name}: no miss1.mis in {src} (build it with tools/testmap/build.sh)')
+        shutil.copytree(src, f'{d}/FMs/{name}')
+
+
 def setup(mode, *lane_bots):
     """lane_bots: "lane:bot" or "lane:bot:mode" (per-lane mode override, e.g. a player without the send fix)."""
     for tool in ('place.ps1', 'shot.ps1', 'input.ps1', 'unfocus.ps1'):
@@ -51,6 +80,7 @@ def setup(mode, *lane_bots):
             if net:
                 v = (net.split(',') + ['1'])[:4]
                 f.write(f'net_delay_ms={v[0]}\nnet_jitter_ms={v[1]}\nnet_loss_pct={v[2]}\nnet_seed={v[3]}\n')
+        fm_config(d, os.environ.get('FM', ''))
         if os.path.isdir(f'{d}/MOVIES'):            # test copies only: no cutscenes, so sessions start fast
             os.rename(f'{d}/MOVIES', f'{d}/MOVIES_off')
         for fn in ('T2MPFix_tel.csv', 'T2MPFix.log', 'qa_status.txt', 'qa_cmd.txt', 'crash.dmp'):
