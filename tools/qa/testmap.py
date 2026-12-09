@@ -7,7 +7,7 @@ The game must already be in the mission (lanes.py setup with FM=t2mpfix_test, la
 (spec.EXPECT_KINDS). Falls (fall damage) and the exit (ends the mission) run last; lava targets only with --lava,
 judged against the lane's damage_fix (T2MPFix.ini): lava kills with damage_fix=1, so run them in a game run of their
 own, once with DAMAGE=0 and once with DAMAGE=1. Prints one line per target and writes results/testmap_<time>.json.
-Exit 1 if any target fails.
+Exit 1 if any target fails. tools/qa/testmap.sh runs the whole check (offline tests, build check, the game runs).
 """
 import argparse, json, math, os, sys, time
 
@@ -22,20 +22,72 @@ FROZEN_MS = 1500          # sim time unchanged this long = the mission ended (de
 RIDE_LAND_MS = 1200       # a ride target counts as landed if the player is still up this long after the place
 
 
-def rows_after(tel, marker, sim=False):
-    """L rows (t, x, y, z[, sim]) after the last M row whose text is `marker`, up to the next 'qa status'."""
-    lines = open(tel).read().splitlines()
-    start = max((i for i, l in enumerate(lines) if l.startswith('M,') and l.split(',', 3)[3] == marker), default=None)
+SYNC_S = 15             # how long to wait for a batch's telemetry to reach the file (see batch())
+_batches = 0
+
+
+def batch_lines(text, tok):
+    """The telemetry lines of the batch marked `tok`: from its `qa cmd mark <tok>` row to its `qa status` row (both
+    included), or None while that status row is not in the file yet. A last line without its newline is ignored:
+    the file can end anywhere (64 KB buffer, flushed every 120 frames)."""
+    lines = text[:text.rfind('\n') + 1].splitlines()
+    start = next((i for i, l in enumerate(lines) if l.startswith('M,') and l.split(',', 3)[3] == f'qa cmd mark {tok}'),
+                 None)
     if start is None:
-        return []
+        return None
+    for i in range(start + 1, len(lines)):
+        if lines[i].startswith('M,') and lines[i].split(',', 3)[3] == 'qa status':
+            return lines[start:i + 1]
+    return None
+
+
+def batch(lane, cmds, tel):
+    """Run the QA commands `cmds` (a list) on the lane and return the telemetry lines they produced.
+    qa_status.txt appears as soon as the game has run the batch, but T2MPFix flushes T2MPFix_tel.csv only every 120
+    frames: reading at once can miss the batch's last rows or, for a repeated command, find the previous batch's
+    rows (session 5's platform-ride FAIL). So each batch starts with a unique mark and ends with `status`, and this
+    waits until the status row is in the file."""
+    global _batches
+    _batches += 1
+    tok = f'testmap {os.getpid()} {_batches}'
+    lanes.qa(lane, '; '.join([f'cmd mark {tok}'] + cmds + ['status']))
+    deadline = time.time() + SYNC_S
+    while True:
+        text = open(tel, errors='replace').read()
+        got = batch_lines(text, tok)
+        if got is not None:
+            return got
+        if time.time() > deadline:
+            print(f'     telemetry: the batch\'s status row did not reach {tel} in {SYNC_S} s; judging what is there',
+                  flush=True)
+            lines = text[:text.rfind('\n') + 1].splitlines()
+            k = next((i for i, l in enumerate(lines) if l.endswith(f',qa cmd mark {tok}')), len(lines))
+            return lines[k:]
+        time.sleep(0.2)
+
+
+def rows_in(lines, marker=None, sim=False):
+    """L rows (t, x, y, z[, sim]) after the last M row whose text is `marker` (None: from the start), up to the
+    next 'qa status'."""
+    start = -1
+    if marker is not None:
+        start = max((i for i, l in enumerate(lines) if l.startswith('M,') and l.split(',', 3)[3] == marker),
+                    default=None)
+        if start is None:
+            return []
     out = []
     for l in lines[start + 1:]:
         f = l.split(',')
         if f[0] == 'M' and f[3] == 'qa status':
             break
-        if f[0] == 'L':
+        if f[0] == 'L' and len(f) >= 7:
             out.append((float(f[1]), float(f[4]), float(f[5]), float(f[6])) + ((int(f[2]),) if sim else ()))
     return out
+
+
+def rows_after(tel, marker, sim=False):
+    """rows_in() on the whole telemetry file (for interactive use; the file may lag, see batch())."""
+    return rows_in(open(tel).read().splitlines(), marker, sim)
 
 
 def frozen(rows):
@@ -175,24 +227,22 @@ def run_one(a, z, k, p, tel, log):
         # the platform position is unknown: probe with short places until the player is still up after RIDE_LAND_MS
         # (landed on it), then ride; the judge gets the probe's rows followed by the ride's
         for attempt in range(20):
-            lanes.qa(a.lane, f'{cmd}; wait {RIDE_LAND_MS + 100}; status')
-            rows = rows_after(tel, f'qa {cmd}')
+            rows = rows_in(batch(a.lane, [cmd, f'wait {RIDE_LAND_MS + 100}'], tel), f'qa {cmd}')
             if rows and rows[-1][3] >= p['retry_min_z']:
                 break
             print(f'     {z["key"]} attempt {attempt + 1}: not on the platform (z {rows[-1][3] if rows else "?"})',
                   flush=True)
-        lanes.qa(a.lane, '; '.join(['cmd mark ride'] + p.get('steps', []) + [f'wait {WAIT[p["expect"]]}', 'status']))
-        rows = rows + rows_after(tel, 'qa cmd mark ride')
+        rows = rows + rows_in(batch(a.lane, ['cmd mark ride'] + p.get('steps', []) + [f'wait {WAIT[p["expect"]]}'],
+                                    tel), 'qa cmd mark ride')
     else:
-        lanes.qa(a.lane, '; '.join(pre + [cmd, 'wait 300'] + p.get('steps', []) + [f'wait {WAIT[p["expect"]]}', 'status']))
-        rows = rows_after(tel, f'qa {cmd}', sim=ends)
+        rows = rows_in(batch(a.lane, pre + [cmd, 'wait 300'] + p.get('steps', []) + [f'wait {WAIT[p["expect"]]}'],
+                             tel), f'qa {cmd}', sim=ends)
     if ends and frozen(rows):              # the debrief: Continue goes to the next mission or, after the last, the menu
         click = f'click {CONTINUE[0]} {CONTINUE[1]}'
         if a.shots:
             lanes.shot(a.lane, f'tm_{z["key"]}_{k}_debrief')
         lanes.unfocus()
-        lanes.qa(a.lane, f'{click}; wait 10000; status')
-        after = rows_after(tel, f'qa {click}', sim=True)
+        after = rows_in(batch(a.lane, [click, 'wait 10000'], tel), f'qa {click}', sim=True)
         lanes.unfocus()
     ok, why = judge(p, rows, log_before, open(log, errors='replace').read(), damage_fix, after)
     shot = None
@@ -200,7 +250,7 @@ def run_one(a, z, k, p, tel, log):
         shot = f'tm_{z["key"]}_{k}'
         lanes.shot(a.lane, shot)
     if post:
-        lanes.qa(a.lane, '; '.join(post + ['status']))
+        batch(a.lane, post, tel)
     print(f'{"PASS" if ok else "FAIL"} {z["key"]:3} {p["expect"]:8} {p["label"]}: {why}', flush=True)
     return {'zone': z['key'], 'label': p['label'], 'expect': p['expect'], 'pos': p['pos'], 'ok': ok, 'why': why,
             'shot': shot}

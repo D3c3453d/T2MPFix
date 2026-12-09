@@ -278,6 +278,18 @@ class Judge(unittest.TestCase):
         self.assertFalse(self.tm.frozen([(100 * k, 0, 0, 3, 500 + 100 * k) for k in range(20)]))
         self.assertFalse(self.tm.frozen([(100 * k, 0, 0, 3, 500) for k in range(5)]))       # too short to tell
 
+    def test_batch_lines_wait_for_the_status_row(self):
+        # T2MPFix flushes the CSV every 120 frames: the file can end mid-batch, even mid-line (session 5's race)
+        old = ('M,1,5,qa cmd mark testmap 1 1\nM,2,5,qa place 1 2 3\nL,3,6,20,1,2,3\nM,4,7,qa status\n')
+        new = 'M,10,9,qa cmd mark testmap 1 2\nM,11,9,qa place 1 2 3\nL,12,9,20,1,2,9.5\nL,13,10,20,1,2,9.0\n'
+        self.assertIsNone(self.tm.batch_lines(old + new, 'testmap 1 2'))                      # status not there yet
+        self.assertIsNone(self.tm.batch_lines(old + new + 'M,14,10,qa sta', 'testmap 1 2'))   # half a line
+        got = self.tm.batch_lines(old + new + 'M,14,10,qa status\nL,15,10,20,1,2,8\n', 'testmap 1 2')
+        self.assertEqual(len(got), 5)
+        # the repeated place command: only this batch's rows, not the previous batch's
+        self.assertEqual(self.tm.rows_in(got, 'qa place 1 2 3'), [(12.0, 1.0, 2.0, 9.5), (13.0, 1.0, 2.0, 9.0)])
+        self.assertEqual(self.tm.rows_in(got, 'qa nothing'), [])
+
     def test_exit_and_end(self):
         # after the debrief's Continue: the next mission runs at its start (exit), or nothing runs (end: the menu)
         rows = [(100 * k, 0, 118, 3, 9000) for k in range(20)]
