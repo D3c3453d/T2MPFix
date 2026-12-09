@@ -1,20 +1,60 @@
 """Compare a player's true path (L lines on their machine) with how the other machine showed them
 (R lines for the ghost of that player). Both machines run on one PC, so the QPC timestamps share a clock.
 
-  python3 -I analyze.py <sender T2MPFix_tel.csv> <receiver T2MPFix_tel.csv> [--json out.json]
+  python3 -I analyze.py <sender T2MPFix_tel.csv> <receiver T2MPFix_tel.csv> [--window LABEL[,LABEL…]] [--json out.json]
 
-Metrics (units are Dark units, roughly 1 ft):
-  path_dev   distance from the displayed avatar to the nearest point of the true path in the
-             window [t - 1500 ms, t + 100 ms]. Lag alone does not count; passing through walls,
-             floating, sinking and being stuck off the path does.
-  lag_err    distance to where the player really was at the same moment (lag included).
-  jumps      frames where the displayed avatar moved more than 3 units at once (visible warps).
-A constant offset (the engine's AvatarZOffset between the player's physics origin and the avatar
-model) is estimated as the median displacement and removed before measuring."""
+Metrics (units are Dark units, roughly 1 ft; times in ms):
+  path_dev     distance from the displayed avatar to the nearest point of the true path in the
+               window [t - 1500 ms, t + 100 ms]. Lag alone does not count; passing through walls,
+               floating, sinking and being stuck off the path does. It cannot see an avatar that
+               freezes and catches up along its path (see freeze/speed_err) nor a constant offset
+               (see offset_warning).
+  lag_err      distance to where the player really was at the same moment (lag included).
+  lag_ms       along-path lag: t minus the time of the nearest true-path point, on frames where the
+               avatar is on the path (path_dev < 1) and the true speed there is >= 2 u/s. The path window
+               ends at t + 100 ms, so an avatar ahead of the truth reads about -100 at most.
+  jumps        frames where the displayed avatar moved more than 3 units at once (visible warps).
+  freeze       a run of frames where the true player (shifted by the median lag) moves >= 2 u/s but the
+               avatar moves less than 10 % of that; freeze_max_ms is the longest, freezes_gt200 counts
+               runs >= 200 ms.
+  step         per-frame displacement of the avatar (p50/p95/max) while either it or the truth moves.
+  speed_err    |avatar speed - true speed| over 100 ms (truth shifted by the median lag), u/s: catch-up
+               bursts and stutter show here.
+  rest_err     distance avatar - truth on frames where the true player has not moved (> 0.05) for 1 s,
+               with only the AvatarZOffset removed (the fitted offset could absorb a wrong resting place).
+  offset       median displayed - true (the engine's AvatarZOffset between the physics origin and the
+               avatar model), removed before measuring. offset_warning is set when it leaves the band
+               measured from stored runs: |xy| <= 0.4 and z within 0.15 of the AvatarZOffset (1.41, or the
+               value measured from matched heartbeats H.z - S.z). A shift along the path looks like lag and
+               is absorbed, so only displacements no lag explains (across turns) reach the xy part.
+  ghost        the receiver's object for the sender: the one whose received heartbeats (H rows) match the
+               sender's sent ones (S rows: same seq, same x/y, z + 0..3), else the track closest to the true
+               path. Several candidates within half the best score (players standing at one spawn send the
+               same seq and x/y) are settled by the closest track and reported as ambiguous.
+  hb_*         matched heartbeats: seen ratio (S rows, except the last second's, that arrived as H rows; two
+               delivered in one frame log one H row, so it is not a loss rate), one-way delay, and
+               hb_gap_moving_max_ms: the most time the sender spent moving (>= 2 u/s) between two received
+               heartbeats (or a window edge). r_gap_max_ms: the longest gap between the ghost's R rows.
+  relobj       S/H flags 0x400 (position relative to the object the player stands on: lift, platform) and
+               0x4 (that object changed). Derived from the disassembly, not yet seen in game. relobj_seconds
+               is the receiver's time whose latest heartbeat had 0x400; sends_relobj_per_s the sender's rate then.
+Marks: the sender's M rows `mark X` (bots) and `qa cmd mark X` (testmap.py) open a window labelled X that
+ends at the next mark. The JSON has a `windows` section with the metrics per label (all spans of a label
+together; a freeze across a mark is split between the two windows); --window restricts the top-level
+metrics to those labels. The offset and the median lag are
+always estimated on the whole run."""
 import bisect, json, math, statistics, sys
+
+ZOFF = 1.41            # AvatarZOffset seen in every stored run (H.z - S.z, and the median offset with fixes on)
+OFF_XY_MAX = 0.4       # stored runs: |xy| <= 0.30 (stock, corner cutting biases the median), 0.0 with fixes on
+OFF_Z_TOL = 0.15       # stored runs: z 1.35..1.41
+MOVING = 2.0           # u/s: the true player counts as moving
+FLAG_RELOBJ, FLAG_RELOBJ_CHANGED = 0x400, 0x4
 
 
 def load(path):
+    """L (t, x, y, z), R dicts, H (t, seq, obj, x, y, z, flags, mode), S (t, seq, obj, x, y, z, flags, mode),
+    M (t, text). Older callers use only the leading fields."""
     L, R, H, S, M = [], [], [], [], []
     with open(path, newline='') as f:
         for line in f:
@@ -28,10 +68,9 @@ def load(path):
                                   before=tuple(map(float, p[5:8])), after=tuple(map(float, p[8:11])),
                                   target=tuple(map(float, p[11:14])), fixed=int(p[14]), mode=int(p[15]),
                                   fallback=int(p[17]) if len(p) > 17 else 0))
-                elif k == 'H':
-                    H.append((float(p[1]), int(p[4]), int(p[3])))
-                elif k == 'S':
-                    S.append((float(p[1]), int(p[4])))
+                elif k in ('H', 'S'):
+                    (H if k == 'H' else S).append((float(p[1]), int(p[4]), int(p[3]), float(p[5]), float(p[6]),
+                                                   float(p[7]), int(p[8], 16), int(p[9])))
                 elif k == 'M':
                     M.append((float(p[1]), ','.join(p[3:])))
             except (ValueError, IndexError):
@@ -54,12 +93,17 @@ def truth_at(L, Lt, t):
     return tuple(a[k] + (b[k] - a[k]) * u for k in (1, 2, 3))
 
 
-def seg_dist(p, a, b):
+def seg_nearest(p, a, b):
+    """(distance from p to segment ab, fraction u of the nearest point along ab)."""
     ab = [b[k] - a[k] for k in range(3)]
     ap = [p[k] - a[k] for k in range(3)]
     den = sum(x * x for x in ab)
     u = 0 if den == 0 else max(0.0, min(1.0, sum(x * y for x, y in zip(ap, ab)) / den))
-    return dist(p, [a[k] + ab[k] * u for k in range(3)])
+    return dist(p, [a[k] + ab[k] * u for k in range(3)]), u
+
+
+def seg_dist(p, a, b):
+    return seg_nearest(p, a, b)[0]
 
 
 def pct(xs, q):
@@ -69,7 +113,195 @@ def pct(xs, q):
     return xs[min(len(xs) - 1, int(q * len(xs)))]
 
 
-def analyze(sender, receiver, t_from=None, t_to=None):
+def rnd(x, n=3):
+    return None if x is None or (isinstance(x, float) and math.isnan(x)) else round(x, n)
+
+
+def mark_spans(M, t_end):
+    """[(label, t_from, t_to)] from `mark X` / `qa cmd mark X` rows; each span ends at the next mark."""
+    marks = []
+    for t, text in M:
+        for pre in ('mark ', 'qa cmd mark '):
+            if text.startswith(pre) and text[len(pre):].strip():
+                marks.append((t, text[len(pre):].strip()))
+    marks.sort()
+    return [(lab, t, marks[i + 1][0] if i + 1 < len(marks) else t_end) for i, (t, lab) in enumerate(marks)]
+
+
+def match_heartbeats(S, H):
+    """Pairs (s, h) of a sent and a received heartbeat: same seq, same x/y, z higher by 0..3 (the AvatarZOffset),
+    received 0..5 s after sending; the latest such send (a seq reset gives an older one)."""
+    by_seq = {}
+    for s in S:
+        by_seq.setdefault(s[1], []).append(s)
+    pairs = []
+    for h in H:
+        ok = [s for s in by_seq.get(h[1], ()) if 0 <= h[0] - s[0] <= 5000 and abs(h[3] - s[3]) < 0.02
+              and abs(h[4] - s[4]) < 0.02 and 0 <= h[5] - s[5] <= 3]
+        if ok:
+            pairs.append((max(ok, key=lambda s: s[0]), h))
+    return pairs
+
+
+def pick_ghost(L, Lt, rows, S, H, t0, t1):
+    """The receiver's object for the sender, how it was chosen, and the score per candidate."""
+    objs = sorted({r['obj'] for r in rows})
+    S_w = [s for s in S if t0 - 5000 <= s[0] <= t1]
+    scores = {o: len(match_heartbeats(S_w, [h for h in H if h[2] == o and t0 <= h[0] <= t1])) for o in objs}
+    def score(o):  # median distance to the true path; fooled when the right ghost stops getting heartbeats
+        sample = [r for r in rows if r['obj'] == o][::50]
+        return statistics.median(dist(r['after'], truth_at(L, Lt, r['t'])) for r in sample)
+    best = max(scores.values(), default=0)
+    if S_w and best > 0:
+        top = [o for o in objs if scores[o] * 2 > best]  # players standing at one spawn send the same seq and x/y
+        if len(top) == 1:
+            return top[0], 'heartbeat seq', scores
+        return min(top, key=score), 'ambiguous heartbeat seq, closest track', scores
+    if len(objs) == 1:
+        return objs[0], 'only ghost', scores
+    return min(objs, key=score), 'closest track', scores
+
+
+def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF):
+    """Per-frame values. With lag_med None only path_dev, lag_err, lag_ms and jumps are filled. rest_err is
+    measured against the nominal AvatarZOffset (0, 0, zoff), not the fitted offset, which can absorb it."""
+    Rt = [r['t'] for r in rows]
+    out = []
+    prev = None
+    for i, r in enumerate(rows):
+        t = r['t']
+        shown = tuple(r['after'][k] - off[k] for k in range(3))
+        i0 = bisect.bisect_left(Lt, t - 1500)
+        i1 = bisect.bisect_right(Lt, t + 100)
+        seg = L[max(0, i0 - 1):min(len(L), i1 + 1)]
+        best, tau = float('nan'), None
+        for a, b in zip(seg, seg[1:]):
+            d, u = seg_nearest(shown, a[1:], b[1:])
+            if not d > best:  # on a tie the latest point: a resting truth then reads speed 0 below
+                best, tau = d, a[0] + (b[0] - a[0]) * u
+        f = dict(t=t, path_dev=best, lag_err=dist(shown, truth_at(L, Lt, t)),
+                 jump=prev is not None and dist(prev, r['after']) > 3.0, lag_ms=None)
+        prev = r['after']
+        if tau is not None and best < 1.0:
+            v = dist(truth_at(L, Lt, tau), truth_at(L, Lt, tau - 100)) / 0.1
+            if v >= MOVING:
+                f['lag_ms'] = t - tau
+        if lag_med is not None:
+            tl = t - lag_med
+            if i:
+                dt = t - rows[i - 1]['t']
+                step = dist(r['after'], rows[i - 1]['after'])
+                true_step = dist(truth_at(L, Lt, tl), truth_at(L, Lt, tl - dt))
+                f['dt'], f['step'] = dt, step
+                f['frozen'] = dt > 0 and true_step / dt * 1000 >= MOVING and step < 0.1 * true_step
+            j = bisect.bisect_left(Rt, t - 100)
+            if t - Rt[j] >= 50:  # speed over the last ~100 ms of displayed frames
+                span = (t - Rt[j]) / 1000
+                v_shown = dist(r['after'], rows[j]['after']) / span
+                v_true = dist(truth_at(L, Lt, tl), truth_at(L, Lt, tl - (t - Rt[j]))) / span
+                if max(v_shown, v_true) >= MOVING:
+                    f['speed_err'] = abs(v_shown - v_true)
+            here = truth_at(L, Lt, t)
+            k0 = bisect.bisect_left(Lt, t - 1000)
+            if k0 > 0 and Lt[0] <= t - 1000 and all(dist(L[k][1:], here) <= 0.05 for k in range(k0 - 1, min(len(L), bisect.bisect_right(Lt, t)))):
+                f['rest_err'] = dist((r['after'][0], r['after'][1], r['after'][2] - zoff), here)
+        out.append(f)
+    return out
+
+
+def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None):
+    """Metrics over the frames in [t0, t1], or only inside spans [(t_from, t_to)] when given."""
+    def inside(t):
+        return t0 <= t <= t1 and (spans is None or any(a <= t < b for a, b in spans))
+    keep = [inside(f['t']) for f in fr]
+    F = [f for f, k in zip(fr, keep) if k]
+    if not F:
+        return {'error': 'no frames in this window'}
+    dur = (sum(min(b, t1) - max(a, t0) for a, b in spans if b > t0 and a < t1) if spans is not None else t1 - t0) / 1000
+    path_dev = [f['path_dev'] for f in F]
+    lag_err = [f['lag_err'] for f in F]
+    lags = [f['lag_ms'] for f in F if f['lag_ms'] is not None]
+    # freeze runs: consecutive kept frames, broken by a frame outside the window
+    runs, cur = [], 0.0
+    for f, k in zip(fr, keep):
+        if k and f.get('frozen'):
+            cur += f['dt']
+        elif cur:
+            runs.append(cur); cur = 0.0
+    if cur:
+        runs.append(cur)
+    steps = [f['step'] for f in F if 'step' in f and f['step'] > 0]
+    sp = [f['speed_err'] for f in F if 'speed_err' in f]
+    rest = [f['rest_err'] for f in F if 'rest_err' in f]
+    Lw = [x for x in L if inside(x[0])]
+    travelled = sum(dist(a[1:], b[1:]) for a, b in zip(Lw, Lw[1:]) if spans is None or b[0] - a[0] < 200)
+    sends = [s for s in S if inside(s[0])]
+    hbs = [h for h in H if inside(h[0])]
+    pw = [(s, h) for s, h in pairs if inside(h[0])]
+    seen = {(s[0], s[1]) for s, _ in pairs}
+    early = [s for s in sends if s[0] <= t1 - 1000]  # the last second's sends may still be on their way
+    delays = [h[0] - s[0] for s, h in pw]
+    # the spans of this window; pairs of consecutive rows count only inside one span
+    clip = [(t0, t1)] if spans is None else [(max(a, t0), min(b, t1)) for a, b in spans if b > t0 and a < t1]
+    # moving time of the sender (true speed >= MOVING) up to each L row, to measure gaps by it
+    mv = [0.0]
+    for a, b in zip(L, L[1:]):
+        dt = b[0] - a[0]
+        mv.append(mv[-1] + (dt if dt > 0 and dist(a[1:], b[1:]) / dt * 1000 >= MOVING else 0.0))
+
+    def moved_ms(x, y):
+        def at(t):
+            i = bisect.bisect_right(Lt, t) - 1
+            if i < 0: return 0.0
+            if i + 1 >= len(L): return mv[-1]
+            part = (t - Lt[i]) / (Lt[i + 1] - Lt[i]) if Lt[i + 1] > Lt[i] else 0
+            return mv[i] + (mv[i + 1] - mv[i]) * part
+        return at(y) - at(x)
+    # gaps between received heartbeats (and from the window edges): the sender's moving time inside each
+    gaps, pairs_R = [], []
+    for a, b in clip:
+        ts = [a] + [h[0] for h in hbs if a <= h[0] < b] + [b]
+        gaps += [moved_ms(x, y) for x, y in zip(ts, ts[1:])]
+        span_rows = [r for r in rows if a <= r['t'] < b or (b == t1 and r['t'] == t1)]
+        pairs_R += list(zip(span_rows, span_rows[1:]))
+    Rw = [r for r in rows if inside(r['t'])]
+    r_gap = max((b['t'] - a['t'] for a, b in pairs_R), default=0.0)
+    # relobj: the receiver's frames whose latest heartbeat said "relative to an object"
+    Ht = [h[0] for h in H]
+    rel_s = 0.0
+    for a, b in pairs_R:
+        j = bisect.bisect_right(Ht, a['t']) - 1
+        if j >= 0 and H[j][6] & FLAG_RELOBJ:
+            rel_s += (b['t'] - a['t']) / 1000
+    sends_rel = sum(1 for s in sends if s[6] & FLAG_RELOBJ)
+    return {
+        'seconds': round(dur, 1), 'frames': len(F),
+        'sender_travelled': round(travelled, 1),
+        'warning': 'sender barely moved: this run proves nothing' if travelled < dur else None,
+        'path_dev_p50': rnd(pct(path_dev, 0.5)), 'path_dev_p95': rnd(pct(path_dev, 0.95)),
+        'path_dev_max': rnd(max(path_dev)),
+        'frames_off_path_gt1': sum(d > 1 for d in path_dev), 'frames_off_path_gt3': sum(d > 3 for d in path_dev),
+        'lag_err_p50': rnd(pct(lag_err, 0.5)), 'lag_err_p95': rnd(pct(lag_err, 0.95)),
+        'lag_err_max': rnd(max(lag_err)), 'jumps_gt3': sum(f['jump'] for f in F),
+        'lag_ms_p50': rnd(pct(lags, 0.5), 0), 'lag_ms_p95': rnd(pct(lags, 0.95), 0), 'lag_frames': len(lags),
+        'freeze_max_ms': round(max(runs, default=0.0)), 'freezes_gt200': sum(x >= 200 for x in runs),
+        'step_p50': rnd(pct(steps, 0.5)), 'step_p95': rnd(pct(steps, 0.95)), 'step_max': rnd(max(steps, default=0.0)),
+        'speed_err_p50': rnd(pct(sp, 0.5), 2), 'speed_err_p95': rnd(pct(sp, 0.95), 2),
+        'rest_frames': len(rest), 'rest_err_p50': rnd(pct(rest, 0.5)), 'rest_err_p95': rnd(pct(rest, 0.95)),
+        'rest_err_max': rnd(max(rest, default=float('nan'))),
+        'sends_per_s': round(len(sends) / dur, 1) if dur else 0, 'heartbeats_per_s': round(len(hbs) / dur, 1) if dur else 0,
+        'hb_seen_ratio': rnd(sum((s[0], s[1]) in seen for s in early) / len(early), 3) if early and pairs else None,
+        'hb_delay_ms_p50': rnd(pct(delays, 0.5), 1), 'hb_delay_ms_p95': rnd(pct(delays, 0.95), 1),
+        'hb_gap_moving_max_ms': round(max(gaps, default=0.0)), 'r_gap_max_ms': round(r_gap),
+        'fixed_frames': sum(r['fixed'] for r in Rw), 'fallback_frames': sum(r['fallback'] for r in Rw),
+        'sends_relobj': sends_rel, 'sends_relobj_changed': sum(1 for s in sends if s[6] & FLAG_RELOBJ_CHANGED),
+        'hb_relobj': sum(1 for h in hbs if h[6] & FLAG_RELOBJ),
+        'hb_relobj_changed': sum(1 for h in hbs if h[6] & FLAG_RELOBJ_CHANGED),
+        'relobj_seconds': round(rel_s, 1), 'sends_relobj_per_s': round(sends_rel / rel_s, 1) if rel_s >= 0.5 else None,
+    }
+
+
+def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     L, _, _, S, M = load(sender)
     _, R, H, _, _ = load(receiver)
     if not L or not R:
@@ -81,57 +313,52 @@ def analyze(sender, receiver, t_from=None, t_to=None):
     rows = [r for r in R if t0 <= r['t'] <= t1]
     if not rows:
         return {'error': 'no overlapping time range'}
-    # several remote players: object ids differ per machine, so take the ghost whose track is
-    # closest to the sender's true path (a 1.4-unit AvatarZOffset is small next to player spacing)
-    objs = sorted({r['obj'] for r in rows})
-    if len(objs) > 1:
-        def score(o):
-            sample = [r for r in rows if r['obj'] == o][::50]
-            return statistics.median(dist(r['after'], truth_at(L, Lt, r['t'])) for r in sample)
-        best_obj = min(objs, key=score)
-        rows = [r for r in rows if r['obj'] == best_obj]
-    H = [h for h in H if not objs or len(objs) == 1 or h[2] == rows[0]['obj']]
+    # several remote players: object ids differ per machine, so match the heartbeats it received
+    # with the ones the sender sent; without S/H rows take the track closest to the true path
+    ghost, how, scores = pick_ghost(L, Lt, rows, S, H, t0, t1)
+    rows = [r for r in rows if r['obj'] == ghost]
+    H = [h for h in H if h[2] == ghost]
+    pairs = match_heartbeats([s for s in S if t0 - 5000 <= s[0] <= t1], [h for h in H if t0 <= h[0] <= t1])
     # constant offset: median of displayed - true, using the best lag per frame (path matching)
     offs = []
     for r in rows[:: max(1, len(rows) // 400)]:
         best = min((truth_at(L, Lt, r['t'] - lag) for lag in range(0, 1500, 25)), key=lambda q: dist(q, r['after']))
         offs.append([r['after'][k] - best[k] for k in range(3)])
     off = [statistics.median(o[k] for o in offs) for k in range(3)]
+    zs = [h[5] - s[5] for s, h in pairs if not (s[6] | h[6]) & FLAG_RELOBJ]
+    zoff = statistics.median(zs) if len(zs) >= 5 else ZOFF
+    off_warn = None
+    if math.hypot(off[0], off[1]) > OFF_XY_MAX or abs(off[2] - zoff) > OFF_Z_TOL:
+        off_warn = (f'offset {[round(x, 2) for x in off]} is not the AvatarZOffset [0, 0, {zoff:.2f}]: '
+                    'the avatar may sink, float or sit beside its path, and path_dev hides it')
 
-    path_dev, lag_err, jumps = [], [], 0
-    prev = None
-    for r in rows:
-        shown = tuple(r['after'][k] - off[k] for k in range(3))
-        i0 = bisect.bisect_left(Lt, r['t'] - 1500)
-        i1 = bisect.bisect_right(Lt, r['t'] + 100)
-        seg = L[max(0, i0 - 1):min(len(L), i1 + 1)]
-        d = min((seg_dist(shown, a[1:], b[1:]) for a, b in zip(seg, seg[1:])), default=float('nan'))
-        path_dev.append(d)
-        lag_err.append(dist(shown, truth_at(L, Lt, r['t'])))
-        if prev is not None and dist(prev, r['after']) > 3.0:
-            jumps += 1
-        prev = r['after']
-    dur = (t1 - t0) / 1000
-    Lw = [x for x in L if t0 <= x[0] <= t1]
-    travelled = sum(dist(a[1:], b[1:]) for a, b in zip(Lw, Lw[1:]))
-    sends = [s for s in S if t0 <= s[0] <= t1]
-    hbs = [h for h in H if t0 <= h[0] <= t1]
-    return {
-        'seconds': round(dur, 1), 'frames': len(rows), 'offset': [round(x, 2) for x in off],
-        'sender_travelled': round(travelled, 1),
-        'warning': 'sender barely moved: this run proves nothing' if travelled < dur else None,
-        'path_dev_p50': round(pct(path_dev, 0.5), 3), 'path_dev_p95': round(pct(path_dev, 0.95), 3),
-        'path_dev_max': round(max(path_dev), 3),
-        'frames_off_path_gt1': sum(d > 1 for d in path_dev), 'frames_off_path_gt3': sum(d > 3 for d in path_dev),
-        'lag_err_p50': round(pct(lag_err, 0.5), 3), 'lag_err_p95': round(pct(lag_err, 0.95), 3),
-        'lag_err_max': round(max(lag_err), 3), 'jumps_gt3': jumps,
-        'sends_per_s': round(len(sends) / dur, 1) if dur else 0, 'heartbeats_per_s': round(len(hbs) / dur, 1) if dur else 0,
-        'fixed_frames': sum(r['fixed'] for r in rows), 'fallback_frames': sum(r['fallback'] for r in rows),
-    }
+    lag_med = statistics.median([f['lag_ms'] for f in frame_metrics(L, Lt, rows[::5], off) if f['lag_ms'] is not None] or [0.0])
+    fr = frame_metrics(L, Lt, rows, off, lag_med, zoff)
+    spans = mark_spans(M, t1)
+    wanted = None
+    if windows:
+        wanted = [(a, b) for lab, a, b in spans if lab in windows]
+    out = summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, wanted)
+    if windows and not wanted:
+        out = {'error': f'no marks {sorted(windows)} in the sender telemetry'}
+    out.update({
+        'offset': [round(x, 2) for x in off], 'offset_zoff': round(zoff, 2), 'offset_warning': off_warn,
+        'lag_ms_median_used': round(lag_med), 'ghost_obj': ghost, 'ghost_by': how,
+        'ghost_scores': {str(o): n for o, n in scores.items()} if len(scores) > 1 else None,
+        'window': sorted(windows) if windows else None,
+    })
+    out['warnings'] = [w for w in (out.get('warning'), off_warn) if w]
+    labels = sorted({lab for lab, _, _ in spans})
+    if labels:
+        out['windows'] = {lab: summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, [(a, b) for l2, a, b in spans if l2 == lab])
+                          for lab in labels}
+    return out
 
 
 if __name__ == '__main__':
-    out = analyze(sys.argv[1], sys.argv[2])
+    args = sys.argv[1:]
+    win = args[args.index('--window') + 1].split(',') if '--window' in args else None
+    out = analyze(args[0], args[1], windows=win)
     print(json.dumps(out, indent=1))
-    if '--json' in sys.argv:
-        json.dump(out, open(sys.argv[sys.argv.index('--json') + 1], 'w'), indent=1)
+    if '--json' in args:
+        json.dump(out, open(args[args.index('--json') + 1], 'w'), indent=1)

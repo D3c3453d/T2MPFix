@@ -174,7 +174,8 @@ check it and publish it.
 ## Tests
 
 - `make -C mod test`: unit tests for the interpolation, the damage rule and the hook selection (host gcc).
-- `python3 -I tools/qa/test_analyze.py`: self-test of the path-deviation metric.
+- `python3 -I tools/qa/test_analyze.py`: self-test of the analyzer (path deviation, freeze, sink/float offset, lag,
+  rest error, mark windows, heartbeat matching and ghost choice).
 - `tools/qa/lava.sh <0|1>`: `damage_fix` on Soulforge's lava (host alone, needs the host lane; the QA command
   `place x y z` puts the player in the lava, telemetry confirms it).
 - `tools/qa/regress.sh`: the A/B table above, with real games on one Windows PC driven from WSL
