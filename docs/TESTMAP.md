@@ -23,24 +23,24 @@ player's centre there; a standing player's centre is 3 above the floor.
 | 1 | SF stairs and drops | ground following on stairs; gravity prediction and fall damage | above the floor beside the balcony (12 drop) | `place -66.0 70.0 15.0` | fall (land_z 3.0) |
 | 1 | SF stairs and drops | ground following on stairs; gravity prediction and fall damage | on the tower (30 high) | `place -50.0 50.0 33.0` | stand |
 | 1 | SF stairs and drops | ground following on stairs; gravity prediction and fall damage | above the floor beside the tower (30 drop, heavy damage) | `place -50.0 62.0 33.0` | fall (land_z 3.0) |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 2.0 ledge | `place -22.5 81.0 3.0` | stand |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 2.0 ledge | `place -22.5 81.0 3.0` | climb (rise 1.5) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 2.0 ledge | `place -22.5 90.0 5.0` | stand |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 3.0 ledge | `place -13.5 81.0 3.0` | stand |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 3.0 ledge | `place -13.5 81.0 3.0` | climb (rise 2.5) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 3.0 ledge | `place -13.5 90.0 6.0` | stand |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 4.5 ledge | `place -4.5 81.0 3.0` | stand |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 4.5 ledge | `place -4.5 81.0 3.0` | climb (rise 4.0) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 4.5 ledge | `place -4.5 90.0 7.5` | stand |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 6.0 ledge | `place 4.5 81.0 3.0` | stand |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 6.0 ledge | `place 4.5 81.0 3.0` | climb (rise 5.5) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 6.0 ledge | `place 4.5 90.0 9.0` | stand |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 8.0 ledge | `place 13.5 81.0 3.0` | stand |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 8.0 ledge | `place 13.5 81.0 3.0` | climb (rise 7.5) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 8.0 ledge | `place 13.5 90.0 11.0` | stand |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 10.0 ledge | `place 22.5 81.0 3.0` | stand |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 10.0 ledge | `place 22.5 81.0 3.0` | climb (rise 0) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
-| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 10.0 ledge | `place 22.5 90.0 13.0` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 2.0 ledge | `place -24.0 81.0 3.0` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 2.0 ledge | `place -24.0 81.0 3.0` | climb (rise 1.5) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 2.0 ledge | `place -24.0 90.0 5.0` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 3.0 ledge | `place -16.0 81.0 3.0` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 3.0 ledge | `place -16.0 81.0 3.0` | climb (rise 2.5) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 3.0 ledge | `place -16.0 90.0 6.0` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 4.5 ledge | `place -8.0 81.0 3.0` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 4.5 ledge | `place -8.0 81.0 3.0` | climb (rise 4.0) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 4.5 ledge | `place -8.0 90.0 7.5` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 6.0 ledge | `place 8.0 81.0 3.0` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 6.0 ledge | `place 8.0 81.0 3.0` | climb (rise 5.5) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 6.0 ledge | `place 8.0 90.0 9.0` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 8.0 ledge | `place 16.0 81.0 3.0` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 8.0 ledge | `place 16.0 81.0 3.0` | climb (rise 7.5) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 8.0 ledge | `place 16.0 90.0 11.0` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | in front of the 10.0 ledge | `place 24.0 81.0 3.0` | stand |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | run and jump at the 10.0 ledge | `place 24.0 81.0 3.0` | climb (rise 0) after `cmd bind forward 2; wait 300; cmd bind jump 1; wait 1500; cmd bind jump 0; wait 1700; cmd bind forward 0` |
+| 1 | M mantle | mantling onto ledges 2 to 10 high | on the 10.0 ledge | `place 24.0 90.0 13.0` | stand |
 | 1 | C crawlspace | crouch-only tunnel: the ObjPosUpdate fallback | mouth of the crawlspace (w side) | `place -92.0 0.0 3.0` | stand |
 | 1 | C crawlspace | crouch-only tunnel: the ObjPosUpdate fallback | walk west into it standing: blocked | `place -92.0 0.0 3.0` | gate (axis 0, at -96.5, cross false) after `cmd bind sidestep -1; wait 4000; cmd bind sidestep 0` |
 | 1 | C crawlspace | crouch-only tunnel: the ObjPosUpdate fallback | walk west into it crouched: gets in | `place -91.0 0.0 3.0` | gate (axis 0, at -98.0, cross true) after `crouched; cmd bind sidestep -1; wait 8000; cmd bind sidestep 0` |
@@ -55,17 +55,18 @@ player's centre there; a standing player's centre is 3 above the floor.
 | 1 | W pool | swimming; climbing out of water | run off the edge into the pool | `place 54.0 0.0 3.0` | swim (surface_z -1.0) after `cmd bind sidestep 4; wait 1500; cmd bind sidestep 0` |
 | 1 | W pool | swimming; climbing out of water | swim east up the steps and out (jump held) | `place 68.0 0.0 -4.0` | gate (axis 0, at 81.0, cross true) after `cmd bind sidestep 4; wait 100; cmd bind jump 1; wait 7800; cmd bind jump 0; wait 100; cmd bind sidestep 0` |
 | 1 | V lava | damage_fix: lava (a flow group FireStim) hurts in multiplayer | beside the lava | `place 68.0 -54.0 3.0` | stand |
-| 1 | V lava | damage_fix: lava (a flow group FireStim) hurts in multiplayer | in the lava | `place 68.0 -68.0 -1.0` | lava |
+| 1 | V lava | damage_fix: lava (a flow group FireStim) hurts in multiplayer | in the lava | `place 68.0 -68.0 -1.0` | lava (surface_z 0.0) |
 | 1 | E elevators | relobj != 0: E1 cycles 0.5..8.5 by itself; E2 rides 0.5..24.5 on its button | beside the lifts | `place -4.0 -80.0 3.0` | stand |
 | 1 | E elevators | relobj != 0: E1 cycles 0.5..8.5 by itself; E2 rides 0.5..24.5 on its button | ride E1 (retries until on it) | `place -14.0 -65.5 11.97` | ride (min_move 6.0, retry_min_z 3.5, on e1) |
 | 1 | E elevators | relobj != 0: E1 cycles 0.5..8.5 by itself; E2 rides 0.5..24.5 on its button | on E2 at the bottom, frob the up button | `place 2.0 -65.5 3.97` | climb (rise 20.0, peak true, on e2) after `cmd bind use_item 1; wait 200; cmd bind use_item 0; wait 9000` |
 | 1 | PT platform and teleport | relobj != 0 sideways; a 38-unit teleport (snap) | ride the platform (retries until on it) | `place -72.0 -84.0 3.97` | ride (min_move 6.0, retry_min_z 3.6, on plat) |
-| 1 | PT platform and teleport | relobj != 0 sideways; a 38-unit teleport (snap) | step on the teleport pad | `place -88.0 -52.0 3.0` | teleport (dest -50.0, -52.0, 3.0) |
+| 1 | PT platform and teleport | relobj != 0 sideways; a 38-unit teleport (snap) | walk onto the teleport pad | `place -88.0 -58.0 3.0` | teleport (dest -50.0, -52.0, 3.0) after `cmd bind forward 2; wait 1000; cmd bind forward 0` |
 | 1 | A AI patrol | AI ghosts (stock): a non-hostile servant walks a loop in the hub | watch the patrol | `place 0.0 -26.0 3.0` | look |
 | 1 | I items and body | pickups and carrying | at the table | `place -68.0 8.0 3.0` | look |
 | 1 | I items and body | pickups and carrying | at the body | `place -58.0 -16.0 3.0` | look |
-| 1 | X exit | mission change: the only goal completes and mission 2 starts | walk into the exit room | `place 0.0 122.0 3.0` | exit (next_start 0.0, -16.0, 3.0) |
+| 1 | X exit | mission change: the only goal completes and mission 2 starts | walk into the exit trigger | `place 0.0 104.0 3.0` | exit (next_start 0.0, -16.0, 3.0, walk (0.0, 46.0) -> (0.0, 122.0)) after `cmd bind forward 2; wait 3000; cmd bind forward 0` |
 | 2 | M2 mission 2 room | the mission change arrived; the exit ends the campaign | mission 2 start | `place 0.0 -16.0 3.0` | stand |
+| 2 | M2 mission 2 room | the mission change arrived; the exit ends the campaign | walk into the exit trigger | `place 0.0 30.0 3.0` | end (walk (0.0, -16.0) -> (0.0, 44.0)) after `cmd bind forward 2; wait 3000; cmd bind forward 0` |
 
 Expectations:
 
@@ -73,9 +74,10 @@ Expectations:
 - `fall`: falls and lands: final z = args.land_z (within 0.5)
 - `swim`: ends in the water: final z below args.surface_z
 - `ride`: moves with a moving platform: position changes by at least args.min_move over the wait (the place is repeated until the player stays above args.retry_min_z: the platform position is unknown)
-- `teleport`: ends near args.dest (within 2) after stepping on the pad
+- `teleport`: passes within 2 of args.dest after walking onto the pad (placing a player inside a trigger does not fire it)
 - `climb`: climbs: final z (args.peak: highest z) at least args.rise above the start (stairs, ladder, rope, mantle); args.rise 0 = must NOT rise
 - `gate`: walks along args.axis (0 x, 1 y) and crosses args.at (args.cross true) or stays short of it (false)
 - `lava`: stands in lava: damage with damage_fix=1 (T2MPFix.log), none with 0
 - `look`: a screenshot for the owner (lighting, AI, items)
-- `exit`: completes the goal: the mission ends and mission 2 starts
+- `exit`: completes the goal: the debrief shows (sim time stops); after Continue mission 2 runs at args.next_start
+- `end`: completes the last mission's goal: the debrief shows; after Continue no mission runs (the main menu)

@@ -53,22 +53,26 @@ template() {     # a DromEd-made empty mission with the texture families the spe
 build_once() {
   python3 -I "$here/gen.py" --template "$out/tmpl_tex.mis" --out "$out" ${zones:+--zones "$zones"} \
     --doc "$root/docs/TESTMAP.md"
-  rm -rf "$fm"; mkdir -p "$fm"
+  local new=$fm.new             # the last good FM stays until this build succeeds
+  rm -rf "$new"; mkdir -p "$new"
   for n in 1 2; do
     for f in "tm${n}_br.mis" "tm${n}_obj.dml" "tm${n}_link.dml"; do cp "$out/$f" "$D/$f"; done
     rm -f "$D/tm${n}.mis" "$D/tm${n}_wr.txt"
     echo "mission $n: DromEd build"
     : > "$D/DromEd.log" 2>/dev/null || true
     if ! run_dromed "$out/tm${n}_build.cmd" "${DROMED_TIMEOUT:-240}"; then
-      grep -a -i -E "assert|error" "$D/DromEd.log" | tr -d '\r' >&2; exit 1
+      grep -a -i -E "assert|error" "$D/DromEd.log" | tr -d '\r' >&2 || true; exit 1
     fi
     grep -a -i -E "assert" "$D/DromEd.log" | tr -d '\r' >&2 || true
     [ -s "$D/tm${n}.mis" ] || { echo "mission $n: DromEd wrote no tm${n}.mis" >&2; exit 1; }
-    cp "$D/tm${n}.mis" "$out/tm${n}.mis"; cp "$D/tm${n}.mis" "$fm/miss${n}.mis"
+    cp "$D/tm${n}.mis" "$out/tm${n}.mis"; cp "$D/tm${n}.mis" "$new/miss${n}.mis"
     [ -e "$D/tm${n}_wr.txt" ] && cp "$D/tm${n}_wr.txt" "$out/"
+    # DromEd drops bad DML silently: every spec object and link must be in the saved mission
+    python3 -I "$here/gen.py" --check "$out/tm${n}.mis" --mission "$n" ${zones:+--zones "$zones"} >&2 || exit 1
   done
-  cp -r "$out/fm/." "$fm/"
-  (cd "$fm" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS)
+  cp -r "$out/fm/." "$new/"
+  (cd "$new" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS)
+  rm -rf "$fm"; mv "$new" "$fm"
 }
 
 mkdir -p "$out"

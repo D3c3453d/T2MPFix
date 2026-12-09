@@ -1,15 +1,19 @@
 """Generate the T2MPFix test FM sources from spec.py.
 
   python3 -I tools/testmap/gen.py --template <tmpl_tex.mis> --out <dir> [--zones H,D,...] [--doc docs/TESTMAP.md]
+  python3 -I tools/testmap/gen.py --check <tm<N>.mis> --mission N [--zones H,D,...]
 
 Writes into <dir>:
   tm<N>_br.mis        the template with our brushes (and nothing else changed)
   tm<N>_obj.dml       Create blocks (//@pre phase)
   tm<N>_link.dml      links, metaproperties, stims, quest vars (second dbmod_load)
-  tm<N>_build.cmd     DromEd command file: load, rooms, DML, portalize, lighting, rooms/AI paths, save tm<N>.mis
+  tm<N>_build.cmd     DromEd command file: load, script modules, rooms, DML, portalize, lighting, rooms/AI paths,
+                      save tm<N>.mis
                       (the tm prefix keeps DromEd's output away from the lane's own MISS<N>.MIS)
-  fm/strings/missflag.str, fm/intrface/miss<N>/english/goals.str, fm/fm.cfg
-  zones.json          place targets and expectations for tools/qa/testmap.sh
+  fm/strings/missflag.str, fm/intrface/miss<N>/english/goals.str
+  zones.json          place targets and expectations for tools/qa/testmap.py
+--check reads a mission DromEd saved and lists every spec object or link that is not in it: DromEd drops bad DML
+without a word (a name that is already an archetype's, a link with no block before the next statement).
 The template is a DromEd-made empty mission with texture families (see build.sh). No game data is written here:
 the template comes from the user's own DromEd.
 """
@@ -61,6 +65,8 @@ def fmt(v):
         return 'true' if v else 'false'
     if isinstance(v, float):
         return f'{v:.3f}'.rstrip('0').rstrip('.') if v != int(v) else f'{v:.1f}'
+    if isinstance(v, (tuple, list)) and v and isinstance(v[0], (tuple, list)):
+        return ' -> '.join(f'({fmt(x)})' for x in v)            # a path: (x, y) -> (x, y)
     if isinstance(v, (tuple, list)):
         return ', '.join(fmt(float(x)) for x in v)
     return str(v)
@@ -100,7 +106,7 @@ def dml_links(links, post):
 
 
 def build_cmd(n, brushes):
-    out = [f'load_file tm{n}_br.mis']
+    out = [f'load_file tm{n}_br.mis'] + [f'script_load {s}' for s in spec.SCRIPT_MODULES]
     for i, b in enumerate(brushes, 1):
         if b.room:
             out += [f'brush_select {i}', 'brush_to_room 0']
@@ -134,6 +140,7 @@ def missflag(missions):
 
 
 def goals(text):
+    # Open: the MP debrief shows an empty goal line with this file, with LF and with CRLF (Observed 2026-12-09)
     return f'text_0: "{text}"\nfiction_0: "{text}"\n'
 
 
@@ -194,14 +201,47 @@ def generate(template, out, zone_keys=None, doc=None):
     return sel
 
 
+def check(path, n, zone_keys=None):
+    """Problems (strings) of the saved mission `path` against mission n of the spec: missing objects, missing links.
+    A link to an archetype (spec.ARCHETYPE_TARGETS) only needs its source and relation, with a negative target."""
+    m = mis.read(path)
+    ids = {name.lower(): oid for oid, name in mis.symnames(m).items() if oid > 0}
+    have = set(mis.links(m))
+    _, _, objects, links, _ = layout(select(zone_keys)[n])
+    out = [f'object {o.name} ({o.arch}) is missing' for o in objects if o.name.lower() not in ids]
+    mods = [s.lower().removesuffix('.osm') for s in mis.script_modules(m)]   # DromEd saves 'convict.osm'
+    out += [f'script module {s} is not loaded (ScrModules: {mods})' for s in spec.SCRIPT_MODULES if s not in mods]
+    for l in links:
+        src, dst = ids.get(l.src.lower()), ids.get(l.dst.lower()) if isinstance(l.dst, str) else l.dst
+        if l.dst in spec.ARCHETYPE_TARGETS:
+            ok = any(r == l.rel and s == src and d < 0 for r, s, d in have)
+        else:
+            ok = (l.rel, src, dst) in have
+        if not ok:
+            out.append(f'link {l.src} -> {l.dst} {l.rel} is missing')
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--template', required=True)
-    ap.add_argument('--out', required=True)
+    ap.add_argument('--template')
+    ap.add_argument('--out')
     ap.add_argument('--zones', help='comma-separated zone keys for mission 1 (default: all)')
     ap.add_argument('--doc', help='also write the coordinates doc here (docs/TESTMAP.md)')
+    ap.add_argument('--check', metavar='MIS', help='check a saved mission against the spec instead of generating')
+    ap.add_argument('--mission', type=int, default=1)
     a = ap.parse_args()
-    sel = generate(a.template, a.out, a.zones.split(',') if a.zones else None, a.doc)
+    keys = a.zones.split(',') if a.zones else None
+    if a.check:
+        bad = check(a.check, a.mission, keys)
+        for b in bad:
+            print(f'mission {a.mission}: {b}')
+        print(f'mission {a.mission}: ' + (f'FAIL, {len(bad)} problem(s)' if bad else
+                                          'all spec objects, links and script modules are in the saved mission'))
+        sys.exit(1 if bad else 0)
+    if not (a.template and a.out):
+        ap.error('--template and --out are required (or --check)')
+    sel = generate(a.template, a.out, keys, a.doc)
     for n, zones in sel.items():
         print(f'mission {n}: zones {" ".join(z.key for z in zones)}')
 

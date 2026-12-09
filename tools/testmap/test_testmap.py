@@ -144,6 +144,25 @@ class Layout(unittest.TestCase):
                         continue
                     self.assertTrue(all(inside), f'{b.note} sticks out of rooms {z.rooms}')
 
+    def test_exits_walkable(self):
+        # the goal says "walk into the exit room": a standing player fits all the way along `walk` (floor z 0)
+        walks = 0
+        for n, zones, rooms, brushes, objects, links in self.missions():
+            for z in zones:
+                for pl in z.places:
+                    if 'walk' not in pl.args:
+                        continue
+                    walks += 1
+                    (x0, y0), (x1, y1) = pl.args['walk']
+                    z1 = pl.pos[2]
+                    steps = int(max(abs(x1 - x0), abs(y1 - y0)) / 0.5)
+                    for k in range(steps + 1):
+                        p = (x0 + (x1 - x0) * k / steps, y0 + (y1 - y0) * k / steps, z1)
+                        with self.subTest(mission=n, place=pl.label, at=p):
+                            self.assertTrue(clear(brushes, p, P['height'] - P['stand_z']), f'{p} is blocked')
+                            self.assertAlmostEqual(floor_below(brushes, p) + P['stand_z'], z1, delta=EPS)
+        self.assertEqual(walks, 2, 'both exits (mission 1 and 2) have a walk')
+
     def test_names_and_links(self):
         for n, zones, rooms, brushes, objects, links in self.missions():
             names = [o.name for o in objects]
@@ -188,7 +207,7 @@ class Output(unittest.TestCase):
     def test_build_cmd_order(self):
         rooms, brushes, *_ = gen.layout(gen.select(['H'])[1])
         cmd = gen.build_cmd(1, brushes).split('\n')
-        order = ['load_file tm1_br.mis', 'dbmod_load tm1_obj.dml', 'dbmod_load tm1_link.dml', 'portalize',
+        order = ['load_file tm1_br.mis', 'script_load convict', 'script_load gen', 'dbmod_load tm1_obj.dml', 'dbmod_load tm1_link.dml', 'portalize',
                  'relight_level 0', 'save_mission tm1.mis', 'quit_game']
         self.assertEqual([c for c in cmd if c in order], order)
         self.assertNotIn('wr_export_obj', '\n'.join(cmd))
@@ -210,6 +229,61 @@ class Output(unittest.TestCase):
             data = m['data'][mis.key(m, 'BRLIST')][1]
             rooms, brushes, *_ = gen.layout(gen.select(None)[1])
             self.assertEqual(len(data), sum(76 + (0 if b.kind == 'flow' else 60) for b in brushes))
+
+
+
+class Judge(unittest.TestCase):
+    """tools/qa/testmap.py's verdicts on made-up telemetry rows (t ms, x, y, z)."""
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.join(HERE, '..', 'qa'))
+        import testmap
+        cls.tm = testmap
+
+    def ride(self, zs):
+        p = {'pos': (-14, -65.5, 11.97), 'expect': 'ride', 'min_move': 6.0, 'retry_min_z': 3.5}
+        return self.tm.judge(p, [(100 * k, -14, -65.5, z) for k, z in enumerate(zs)], '', '')[0]
+
+    def test_ride_needs_motion_after_landing(self):
+        # placed 8 above a lift that never moves: the fall alone used to pass (review 2026-12-09)
+        self.assertFalse(self.ride([11.97 - 0.5 * k for k in range(17)] + [3.97] * 130))
+        self.assertTrue(self.ride([11.97 - 0.5 * k for k in range(17)] + [3.97 + 0.08 * k for k in range(130)]))
+
+    def test_ride_must_stay_on(self):
+        self.assertFalse(self.ride([3.97] * 15 + [11.97 - 0.1 * k for k in range(100)]))   # ends on the floor, z 3
+
+    def lava(self, damage_fix, n, z=-1.0):
+        p = {'pos': (68, -68, -1), 'expect': 'lava', 'surface_z': 0.0}
+        rows = [(0, 68, -68, z), (1000, 68, -68, z)]
+        return self.tm.judge(p, rows, 'x', 'x' + 'damage_fix: local-only damage to obj 1 from obj 2\n' * n,
+                             damage_fix)[0]
+
+    def test_lava_against_damage_fix(self):
+        self.assertTrue(self.lava('1', 2))
+        self.assertFalse(self.lava('1', 0))
+        self.assertTrue(self.lava('0', 0))
+        self.assertFalse(self.lava('0', 1))
+        self.assertFalse(self.lava(None, 0))
+        self.assertFalse(self.lava('1', 2, z=3.0))     # not in the lava
+
+    def test_frozen(self):
+        self.assertTrue(self.tm.frozen([(100 * k, 0, 0, 3, 500) for k in range(20)]))
+        self.assertFalse(self.tm.frozen([(100 * k, 0, 0, 3, 500 + 100 * k) for k in range(20)]))
+        self.assertFalse(self.tm.frozen([(100 * k, 0, 0, 3, 500) for k in range(5)]))       # too short to tell
+
+    def test_exit_and_end(self):
+        # after the debrief's Continue: the next mission runs at its start (exit), or nothing runs (end: the menu)
+        rows = [(100 * k, 0, 118, 3, 9000) for k in range(20)]
+        running = [(100 * k, 0, -16, 3, 200 + 100 * k) for k in range(30)]
+        idle = [(100 * k, 0, 44, 3, 9000) for k in range(30)]
+        ex = {'pos': (0, 104, 3), 'expect': 'exit', 'next_start': (0, -16, 3)}
+        end = {'pos': (0, 30, 3), 'expect': 'end'}
+        self.assertTrue(self.tm.judge(ex, rows, '', '', None, running)[0])
+        self.assertFalse(self.tm.judge(ex, rows, '', '', None, idle)[0])
+        self.assertFalse(self.tm.judge(ex, rows, '', '', None, None)[0])                  # no debrief
+        self.assertTrue(self.tm.judge(end, rows, '', '', None, idle)[0])
+        self.assertFalse(self.tm.judge(end, rows, '', '', None, running)[0])
+        self.assertFalse(self.tm.judge(end, rows, '', '', None, None)[0])
 
 
 if __name__ == '__main__':

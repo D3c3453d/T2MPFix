@@ -77,3 +77,39 @@ def set_flow_tex(m, group, name, tex_in, tex_out):
     k = key(m, 'FLOW_TEX'); h, d = m['data'][k]; d = bytearray(d)
     struct.pack_into('<hh28s', d, 32 * group, tex_in, tex_out, name.encode())
     m['data'][k] = (h, bytes(d))
+
+
+def _chunk(m, short):
+    k = next((k for k in m['data'] if k.split(b'\0')[0] == short.encode()), None)
+    return m['data'][k][1] if k else b''
+
+
+def symnames(m):
+    """{object id: name} from P$SymName (records: i32 obj, u32 size, then u32 length and the name)."""
+    d, o, out = _chunk(m, 'P$SymName'), 0, {}
+    while o + 8 <= len(d):
+        oid, sz = struct.unpack_from('<iI', d, o)
+        out[oid] = d[o + 12:o + 8 + sz].split(b'\0')[0].decode('latin1')
+        o += 8 + sz
+    return out
+
+
+def script_modules(m):
+    """Script module names from ScrModules (128-byte names)."""
+    d = _chunk(m, 'ScrModules')
+    return [n for n in (d[i:i + 128].split(b'\0')[0].decode('latin1') for i in range(0, len(d), 128)) if n]
+
+
+def links(m):
+    """[(relation, src, dst)] from the L$ chunks. A link record is i32 id, i32 src, i32 dst, i16 flavor; the flavor
+    indexes this file's Relations chunk (32-byte names, numbered from 1)."""
+    rel = _chunk(m, 'Relations')
+    rels = [rel[i:i + 32].split(b'\0')[0].decode() for i in range(0, len(rel), 32)]
+    out = []
+    for k, (_, d) in m['data'].items():
+        if not k.startswith(b'L$'):
+            continue
+        for o in range(0, len(d) - 13, 14):
+            _, src, dst, fl = struct.unpack_from('<iiih', d, o)
+            out.append((rels[fl - 1] if 0 < fl <= len(rels) else f'?{fl}', src, dst))
+    return out

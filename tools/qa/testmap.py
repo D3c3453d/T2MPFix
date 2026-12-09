@@ -2,24 +2,28 @@
 
   python3 -I testmap.py <zones.json> [--lane host] [--zones H,D,...] [--mission 1] [--shots] [--lava]
 
-The game must already be in the mission (testmap.sh does setup/launch/start). Each target: `place x y z`, wait, then
-the L rows logged after the place command are checked against the target's expectation (spec.EXPECT_KINDS).
-Falls (fall damage) and the exit (ends the mission) run last; lava targets only with --lava (lava kills with
-damage_fix=1, so testmap.sh runs them in their own session). Prints one line per target and writes
-results/testmap_<time>.json. Exit 1 if any target fails.
+The game must already be in the mission (lanes.py setup with FM=t2mpfix_test, launch, host_lobby, start). Each target:
+`place x y z`, wait, then the L rows logged after the place command are checked against the target's expectation
+(spec.EXPECT_KINDS). Falls (fall damage) and the exit (ends the mission) run last; lava targets only with --lava,
+judged against the lane's damage_fix (T2MPFix.ini): lava kills with damage_fix=1, so run them in a game run of their
+own, once with DAMAGE=0 and once with DAMAGE=1. Prints one line per target and writes results/testmap_<time>.json.
+Exit 1 if any target fails.
 """
 import argparse, json, math, os, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import lanes   # noqa: E402
+lanes = None   # imported in main(): it needs T2_TEST_DIR, judge() doesn't (tools/testmap/test_testmap.py tests it)
 
-WAIT = {'stand': 2500, 'fall': 4000, 'swim': 4000, 'ride': 15000, 'teleport': 4000, 'climb': 1000, 'gate': 1000,
-        'lava': 6000, 'look': 1500, 'exit': 8000}
-LAST = ('fall', 'exit')
+WAIT = {'stand': 2500, 'fall': 4000, 'swim': 4000, 'ride': 20000, 'teleport': 4000, 'climb': 1000, 'gate': 1000,
+        'lava': 6000, 'look': 1500, 'exit': 8000, 'end': 8000}
+LAST = ('fall', 'exit', 'end')
+CONTINUE = (311, 429)     # the debrief screen's Continue button (640x480 menu coordinates)
+FROZEN_MS = 1500          # sim time unchanged this long = the mission ended (debrief or menu; L rows keep coming)
+RIDE_LAND_MS = 1200       # a ride target counts as landed this long after the place
 
 
-def rows_after(tel, marker):
-    """L rows (t, x, y, z) after the last M row whose text is `marker`, up to the next 'qa status'."""
+def rows_after(tel, marker, sim=False):
+    """L rows (t, x, y, z[, sim]) after the last M row whose text is `marker`, up to the next 'qa status'."""
     lines = open(tel).read().splitlines()
     start = max((i for i, l in enumerate(lines) if l.startswith('M,') and l.split(',', 3)[3] == marker), default=None)
     if start is None:
@@ -30,11 +34,43 @@ def rows_after(tel, marker):
         if f[0] == 'M' and f[3] == 'qa status':
             break
         if f[0] == 'L':
-            out.append((float(f[1]), float(f[4]), float(f[5]), float(f[6])))
+            out.append((float(f[1]), float(f[4]), float(f[5]), float(f[6])) + ((int(f[2]),) if sim else ()))
     return out
 
 
-def judge(p, rows, log_before, log_after):
+def frozen(rows):
+    """True if the sim time (5th field) did not change over the last FROZEN_MS of the rows."""
+    if not rows or rows[-1][0] - rows[0][0] < FROZEN_MS:
+        return False
+    tail = [r for r in rows if r[0] >= rows[-1][0] - FROZEN_MS]
+    return len({r[4] for r in tail}) == 1
+
+
+def ini_value(path, key):
+    for line in open(path, errors='replace'):
+        k, _, v = line.strip().partition('=')
+        if k.strip() == key:
+            return v.strip()
+    return None
+
+
+def judge(p, rows, log_before, log_after, damage_fix=None, after=None):
+    """rows: L rows after the place; for exit/end, rows carry the sim time and `after` holds the rows after the
+    Continue click on the debrief (None: no debrief, the mission did not end)."""
+    if p['expect'] in ('exit', 'end'):
+        if after is None:
+            return False, 'the mission did not end (sim time still running: no debrief)'
+        if not after:
+            return False, 'debrief reached, but no L rows after Continue'
+        running = not frozen(after)
+        last = after[-1]
+        if p['expect'] == 'end':
+            return not running, ('debrief, then Continue: ' + ('a mission is still running' if running else
+                                                               'no mission runs (the campaign ended)'))
+        d = math.dist(last[1:4], p['next_start'])
+        return running and d <= 1.0, (f'debrief, then Continue: {"a mission runs" if running else "no mission runs"}; '
+                                      f'last ({last[1]:.2f}, {last[2]:.2f}, {last[3]:.2f}), {d:.2f} from the next '
+                                      f'mission\'s start {p["next_start"]}')
     if not rows:
         return False, 'no L rows after the place command'
     x, y, z = p['pos']
@@ -52,11 +88,18 @@ def judge(p, rows, log_before, log_after):
     if e == 'swim':
         return last[3] < p['surface_z'], f'{where}; z {last[3]:.2f} (water surface {p["surface_z"]})'
     if e == 'ride':
-        span = max(math.dist(a[1:], b[1:]) for a in (rows[0], rows[len(rows) // 2]) for b in rows)
-        return span >= p['min_move'], f'{where}; moved up to {span:.2f} (want >= {p["min_move"]})'
+        # judged after landing (the place may drop the player onto the platform), and the player must stay on it
+        on = [r for r in rows if r[0] - t0 >= RIDE_LAND_MS]
+        if not on:
+            return False, f'{where}; no rows after landing'
+        span = max(max(r[i] for r in on) - min(r[i] for r in on) for i in (1, 2, 3))   # extent along x, y or z
+        low = min(r[3] for r in on)
+        return span >= p['min_move'] and low >= p['retry_min_z'], (
+            f'{where}; moved up to {span:.2f} after landing (want >= {p["min_move"]}), lowest z {low:.2f} '
+            f'(want >= {p["retry_min_z"]}: stayed on)')
     if e == 'teleport':
-        d = math.dist(last[1:], p['dest'])
-        return d <= 2.0, f'{where}; {d:.2f} from the destination {p["dest"]}'
+        d = min(math.dist(r[1:], p['dest']) for r in rows)
+        return d <= 2.0, f'{where}; came within {d:.2f} of the destination {p["dest"]}'
     if e == 'climb':
         top = max(r[3] for r in rows)
         if p['rise'] == 0:
@@ -72,15 +115,18 @@ def judge(p, rows, log_before, log_after):
         return crossed == p['cross'], (f'{where}; reached {"xy"[ax]} {reach:.2f}, gate {at} '
                                        f'({"crossed" if crossed else "not crossed"}, want {"cross" if p["cross"] else "stay short"})')
     if e == 'lava':
-        n = log_after.count('local-only damage') - log_before.count('local-only damage')
-        return True, f'{where}; local-only damage lines +{n} (judged by testmap.sh against DAMAGE)'
-    if e == 'exit':
-        d = math.dist(last[1:], p['next_start'])
-        return d <= 1.0, f'{where}; {d:.2f} from the next mission\'s start {p["next_start"]}'
+        # T2MPFix.log names only the first 3 applications per process: a count > 0 is enough
+        n = log_after.count('local-only damage to obj') - log_before.count('local-only damage to obj')
+        inside = last[3] < p['surface_z']
+        ok = inside and (n > 0 if damage_fix == '1' else n == 0 and damage_fix == '0')
+        return ok, (f'{where} ({"in" if inside else "NOT in"} the lava); local-only damage lines +{n} with '
+                    f'damage_fix={damage_fix} (want {"> 0" if damage_fix == "1" else "0"})')
     return False, f'unknown expectation {e}'
 
 
 def main():
+    global lanes
+    import lanes
     ap = argparse.ArgumentParser()
     ap.add_argument('zones_json')
     ap.add_argument('--lane', default='host')
@@ -114,17 +160,28 @@ def run_one(a, z, k, p, tel, log):
     pre = ['cmd bind crouch', 'wait 1200'] if p.get('crouch') else []
     post = ['cmd bind crouch', 'wait 1500'] if p.get('crouch') else []
     log_before = open(log, errors='replace').read()
+    damage_fix = ini_value(f'{lanes.TEST}/{a.lane}/T2MPFix.ini', 'damage_fix')
+    ends = p['expect'] in ('exit', 'end')
+    after = None
     for attempt in range(8 if 'retry_min_z' in p else 1):
         lanes.qa(a.lane, '; '.join(pre + [cmd, 'wait 300'] + p.get('steps', []) + [f'wait {WAIT[p["expect"]]}', 'status']))
-        rows = rows_after(tel, f'qa {cmd}')
+        rows = rows_after(tel, f'qa {cmd}', sim=ends)
         if 'retry_min_z' not in p:
             break
-        early = [r for r in rows if r[0] - rows[0][0] < 1200] if rows else []
+        early = [r for r in rows if r[0] - rows[0][0] < RIDE_LAND_MS] if rows else []
         if early and early[-1][3] >= p['retry_min_z']:   # still up after 1.2 s: it landed on the platform
             break
         print(f'     {z["key"]} attempt {attempt + 1}: not on the platform (z {early[-1][3] if early else "?"}), retrying',
               flush=True)
-    ok, why = judge(p, rows, log_before, open(log, errors='replace').read())
+    if ends and frozen(rows):              # the debrief: Continue goes to the next mission or, after the last, the menu
+        click = f'click {CONTINUE[0]} {CONTINUE[1]}'
+        if a.shots:
+            lanes.shot(a.lane, f'tm_{z["key"]}_{k}_debrief')
+        lanes.unfocus()
+        lanes.qa(a.lane, f'{click}; wait 10000; status')
+        after = rows_after(tel, f'qa {click}', sim=True)
+        lanes.unfocus()
+    ok, why = judge(p, rows, log_before, open(log, errors='replace').read(), damage_fix, after)
     shot = None
     if a.shots:
         shot = f'tm_{z["key"]}_{k}'

@@ -9,6 +9,10 @@ player's centre: a standing player's centre is PLAYER['stand_z'] above the floor
 
 Nothing here is game data: only archetype, property and link *names* (as DromEd's dump_props_full lists them),
 numbers and our own layout.
+
+Object names must not be archetype names (compared without case): DromEd's DML `Create` silently makes nothing when
+the name is taken (Observed: "door1", "key1" and "servant" clash with the gamesys archetypes Door1, Key1, servant).
+build.sh checks every object and link in the saved missions (gen.py --check).
 """
 
 # ---- the player (see docs/NOTES.md "Test missions": numbers marked there as Observed / Derived) ----------------------
@@ -63,6 +67,7 @@ class Link:
 class Place:
     """A `place x y z` target. expect: kind + numbers that tools/qa/testmap.py checks (see EXPECT_KINDS).
     steps: QA commands run right after the place (e.g. walk forward); crouch: crouch before the place, stand after.
+    walk ((x, y), (x, y)): a straight walk at the target's z that a standing player fits along (test_testmap checks).
     The player keeps the start heading (north, +y), so `forward` walks north and `sidestep 1` east."""
     def __init__(self, label, pos, expect, steps=(), crouch=False, **kw):
         assert expect in EXPECT_KINDS, expect
@@ -76,13 +81,16 @@ EXPECT_KINDS = {
     'swim': 'ends in the water: final z below args.surface_z',
     'ride': 'moves with a moving platform: position changes by at least args.min_move over the wait (the place is '
             'repeated until the player stays above args.retry_min_z: the platform position is unknown)',
-    'teleport': 'ends near args.dest (within 2) after stepping on the pad',
+    'teleport': 'passes within 2 of args.dest after walking onto the pad (placing a player inside a trigger does not '
+                'fire it)',
     'climb': 'climbs: final z (args.peak: highest z) at least args.rise above the start (stairs, ladder, rope, mantle); '
              'args.rise 0 = must NOT rise',
     'gate': 'walks along args.axis (0 x, 1 y) and crosses args.at (args.cross true) or stays short of it (false)',
     'lava': 'stands in lava: damage with damage_fix=1 (T2MPFix.log), none with 0',
     'look': 'a screenshot for the owner (lighting, AI, items)',
-    'exit': 'completes the goal: the mission ends and mission 2 starts',
+    'exit': 'completes the goal: the debrief shows (sim time stops); after Continue mission 2 runs at '
+            'args.next_start',
+    'end': 'completes the last mission\'s goal: the debrief shows; after Continue no mission runs (the main menu)',
 }
 
 
@@ -100,6 +108,7 @@ def stand(x, y, floor=0.0):
 
 
 JUMP = ['cmd bind jump 1', 'wait 400', 'cmd bind jump 0']    # a bare `jump` toggles a held jump (Observed)
+FROB = ['cmd bind use_item 1', 'wait 200', 'cmd bind use_item 0']   # frobs the object in the view centre (Observed)
 
 
 def walk(verb, ms, jump_at=None, hold=400):
@@ -172,20 +181,20 @@ def _hub():
 
 
 def _doors():
-    w = [TIGHT, round(TIGHT + 1.0, 2), 4.2]   # the 4.2-wide one gets a real 4x8 door
-    h = [8, 8, 8.2]                           # a door that exactly fills its opening is not created (Observed)
+    w = [TIGHT, round(TIGHT + 1.0, 2), 4.2]   # the 4.2-wide one gets a real 4x8 door, with 0.1 slack all round
+    h = [8, 8, 8.2]
     br = [doorway('hub', 'n', w=w[i], h=h[i], at=x) for i, x in enumerate((-14, 0, 14))]
     for b, label in zip(br, ('tight', 'loose', 'door')):
         b.note = f'doorway hub-n {label}'
     # Wood4x8: unlocked rotating door, centre of the doorway, z floor + 4; heading 180 swings it north (away from the hub)
-    door = Obj('door1', '"Wood4x8"', (14, 34, 4), heading=180, note='frob to open')
+    door = Obj('tm_door', '"Wood4x8"', (14, 34, 4), heading=180, note='frob to open')
     pl = [Place(f'before the {n} doorway', stand(x, 24), 'stand') for n, x in (('tight', -14), ('loose', 0), ('door', 14))]
     pl += [Place(f'walk north through the {n} doorway', stand(x, 24), 'gate', steps=walk('forward 2', 5000),
                  axis=1, at=42.0, cross=True) for n, x in (('tight', -14), ('loose', 0))]
     pl += [Place('walk into the closed door', stand(14, 24), 'gate', steps=walk('forward 2', 4000), axis=1, at=35.0,
                  cross=False),
            Place('frob the door, walk through', stand(14, 29.5), 'gate', axis=1, at=42.0, cross=True,
-                 steps=['cmd bind use_item 1', 'wait 200', 'cmd bind use_item 0', 'wait 2500'] + walk('forward 2', 5000))]
+                 steps=FROB + ['wait 2500'] + walk('forward 2', 5000))]
     pl.append(Place('beyond the doorways', stand(0, 46), 'stand'))
     return Zone('D', 'doors', 'one-player doorways in the hub north wall; sticking on door frames (steer bug)',
                 ['hub', 'n'], brushes=br, objects=[door], places=pl)
@@ -210,13 +219,14 @@ def _stairs_drops():
 
 MANTLE = (2.0, 3.0, 4.5, 6.0, 8.0, 10.0)   # knee .. head height, near the reach limit, above it
 MANTLE_MAX = 8.0                           # highest ledge expected to be mantled (inferred: about 8.3 to 9.5)
+MANTLE_X = (-24, -16, -8, 8, 16, 24)       # ledges 6 wide along the north wall of n; x -5..5 stays free for the
+                                           # walk north into the exit room (doorway n-x at x -3..3)
 
 
 def _mantle():
     br, pl = [], []
-    for k, h in enumerate(MANTLE):
-        x = -22.5 + 9 * k
-        br.append(Brush('solid', (x - 3.5, x + 3.5, 84, 96, 0, h), TEX['ledge'], note=f'mantle ledge {h}'))
+    for h, x in zip(MANTLE, MANTLE_X):
+        br.append(Brush('solid', (x - 3, x + 3, 84, 96, 0, h), TEX['ledge'], note=f'mantle ledge {h}'))
         pl.append(Place(f'in front of the {h} ledge', stand(x, 81), 'stand'))
         pl.append(Place(f'run and jump at the {h} ledge', stand(x, 81), 'climb', steps=walk('forward 2', 3500, 300, 1500),
                         rise=h - 0.5 if h <= MANTLE_MAX else 0))
@@ -244,8 +254,10 @@ def _ladder_rope():
     br = [Brush('solid', (44, 96, 84, 96, 0, 18), TEX['ledge'], note='ladder ledge, top z 18')]
     # heading 270: the ladder's climbable +x side faces the room (90 put it against the wall: no climbing, Observed)
     ladder = Obj('ladder1', '"ladder18"', (56, 84 - 0.25, 9), heading=270, note='18 high, against the ledge face')
-    rope = Obj('rope1', '"PlacedRope"', (76, 64, 31), props=[('PhysRope', {'Desired Length': 26.0})],
-               note='hangs from z 31 to about z 5')
+    # PhysRope is stored {length, ?, desired length}: DML "Desired Length" fills the third dword only, and with the first
+    # at 0 no rope appeared (Observed 2026-12-09). LG's MISS9 579 stores {24.94, 1, 30.0}.
+    rope = Obj('rope1', '"PlacedRope"', (76, 64, 31), props=[('PhysRope', {'Desired Length': 30.0, 'Length': 30.0})],
+               note='hangs from z 31 down to about z 1 (with 26 its end hung at about z 8.5: out of reach)')
     return Zone('LR', 'ladder and rope', 'climbing a ladder and a rope', ['ne', 'e'], brushes=br,
                 objects=[ladder, rope],
                 places=[Place('foot of the ladder', stand(56, 81), 'stand'),
@@ -263,8 +275,9 @@ def _pool():
     br = [Brush('air', (56, 80, -12, 12, -12, 0), TEX['water'], note='pool basin (room)'),
           Brush('water', pool, TEX['water'], room=False, note='pool, 11 deep, surface z -1'),
           Brush('flow', pool, group=1, note='pool flow group 1 (bl)')]
-    for k in range(5):                     # exit steps at the east end, tops -10 .. -2
-        br.append(Brush('solid', (70 + 2 * k, 80, -4, 4, -12, -10 + 2 * k), TEX['ledge'], note=f'pool step {k + 1}'))
+    for k in range(11):                    # exit steps at the east end, rise 1, run 1.5, tops -11 .. -1 (rise 2 stopped a
+        x0 = 63.5 + 1.5 * k                # swimmer at x 75, Observed)
+        br.append(Brush('solid', (x0, 80, -4, 4, -12, -11 + k), TEX['ledge'], note=f'pool step {k + 1}'))
     flow = Obj('flow_pool', '"Water Blue Flow Group"', props=[('FlowGroup', 1)])
     return Zone('W', 'pool', 'swimming; climbing out of water', ['e', 'hub'], brushes=br, objects=[flow],
                 places=[Place('west edge of the pool', stand(52, 0), 'stand'),
@@ -283,7 +296,7 @@ def _lava():
     return Zone('V', 'lava', 'damage_fix: lava (a flow group FireStim) hurts in multiplayer', ['se', 'e'],
                 brushes=br, objects=[flow],
                 places=[Place('beside the lava', stand(68, -54), 'stand'),
-                        Place('in the lava', stand(68, -68, -4), 'lava')])
+                        Place('in the lava', stand(68, -68, -4), 'lava', surface_z=0.0)])
 
 
 def lift(name, x, y, z0, z1, active, speed, pause, button=False):
@@ -309,7 +322,9 @@ def _elevators():
     y = -62.5 - 3                          # lifts 0.5 off the block face: room for the buttons
     o1, l1 = lift('e1', -14, y, 0.5, 8.5, True, 3.0, 2000)
     o2, l2 = lift('e2', 2, y, 0.5, 24.5, False, 4.0, 0)
-    buttons = [Obj('e2_up', '"Button"', (2, -62.13, 5.5), heading=0, note='on the block face behind the lift: calls it up'),
+    # buttons at eye height (centre + about 2.6, Derived from screenshots): frob hits the object in the view centre
+    buttons = [Obj('e2_up', '"Button"', (2, -62.13, 0.5 + LIFT_TOP + 5.6), heading=0,
+                   note='on the block face behind the lift, at eye height for a player on it: calls it up'),
                Obj('e2_down', '"Button"', (8, -62.13, 5.5), heading=0, note='beside the lift: calls it down')]
     links = l1 + l2 + [Link('e2_up', 'e2_tp1', 'ControlDevice'), Link('e2_down', 'e2_tp0', 'ControlDevice')]
     on_e2 = stand(2, y, 0.5 + LIFT_TOP)
@@ -318,8 +333,9 @@ def _elevators():
                 places=[Place('beside the lifts', stand(-4, -80), 'stand'),
                         Place('ride E1 (retries until on it)', stand(-14, y, 8.5 + LIFT_TOP), 'ride', min_move=6.0,
                               retry_min_z=3.5, on='e1'),
+                        # E2 stays at the top afterwards: this target runs once per game run (no top button yet)
                         Place('on E2 at the bottom, frob the up button', on_e2, 'climb', rise=20.0, peak=True, on='e2',
-                              steps=['cmd bind use_item 1', 'wait 200', 'cmd bind use_item 0', 'wait 9000'])])
+                              steps=FROB + ['wait 9000'])])
 
 
 def _platform_teleport():
@@ -335,14 +351,15 @@ def _platform_teleport():
                 objects=objs + [pad, dest], links=links,
                 places=[Place('ride the platform (retries until on it)', stand(-72, -84, 0.5 + LIFT_TOP), 'ride',
                               min_move=6.0, retry_min_z=3.6, on='plat'),
-                        Place('step on the teleport pad', stand(-88, -52), 'teleport', dest=(-50.0, -52.0, 3.0))])
+                        Place('walk onto the teleport pad', stand(-88, -58), 'teleport', dest=(-50.0, -52.0, 3.0),
+                              steps=walk('forward 2', 1000))])
 
 
 def _ai():
     pts = [(-18, -8), (18, -8), (18, 18), (-18, 18)]
     objs = [Obj(f'patrol{k}', '"TrolPt"', (x, y, 3)) for k, (x, y) in enumerate(pts)]
     links = [Link(f'patrol{k}', f'patrol{(k + 1) % 4}', 'AIPatrol') for k in range(4)]
-    objs.append(Obj('servant', '"FemServ3"', (-18, -8, 3.5), props=[('AI_Patrol', True)],
+    objs.append(Obj('tm_servant', '"FemServ3"', (-18, -8, 3.5), props=[('AI_Patrol', True)],
                     note='servant: never hostile (AI_NonHst on the archetype)'))
     return Zone('A', 'AI patrol', 'AI ghosts (stock): a non-hostile servant walks a loop in the hub', ['hub'],
                 objects=objs, links=links, places=[Place('watch the patrol', stand(0, -26), 'look')])
@@ -352,7 +369,7 @@ def _items():
     tz = 1.288                             # table position z above the floor; items go about 1.6 above that
     objs = [Obj('table1', '"table"', (-68, 14, tz)),
             Obj('loot1', '"GoldCoinStack"', (-69.5, 14, tz + 1.6)),
-            Obj('key1', '"Key3"', (-68, 14, tz + 1.6)),
+            Obj('tm_key', '"Key3"', (-68, 14, tz + 1.6)),
             Obj('arrows1', '"broadhead"', (-66.5, 14, tz + 1.6)),
             Obj('body1', '"MaleServ1"', (-58, -10, 0.5), note='posed corpse (M-PosedCorpse), carryable')]
     return Zone('I', 'items and body', 'pickups and carrying', ['w', 'hub'], objects=objs,
@@ -360,15 +377,22 @@ def _items():
                 places=[Place('at the table', stand(-68, 8), 'look'), Place('at the body', stand(-58, -16), 'look')])
 
 
-def _exit():
-    trig = Obj('exit_trig', '"BoundsTrigger"', (0, 122, 2),
+def exit_goal(trig_pos, goal_pos):
+    """A player trigger (8 x 8 x 4) that completes goal 0 (the mission's only goal, visible from the start)."""
+    trig = Obj('exit_trig', '"BoundsTrigger"', trig_pos,
                props=[('PhysDims', {'Size': (8.0, 8.0, 4.0)}),
                       ('Scripts', {'Script 0': '"TrigOBBPlayer"', "Don't Inherit": True})])
-    goal = Obj('exit_goal', '"QuestVarTrap"', (0, 112, 1), props=[('TrapQVar', '"=1:goal_state_0"')])
+    goal = Obj('exit_goal', '"QuestVarTrap"', goal_pos, props=[('TrapQVar', '"=1:goal_state_0"')])
+    return ([trig, goal], [Link('exit_trig', 'exit_goal', 'ControlDevice')],
+            ['+QuestVar "goal_state_0" = 0', '+QuestVar "goal_visible_0" = 1'])
+
+
+def _exit():
+    objs, links, post = exit_goal((0, 122, 2), (0, 112, 1))
     return Zone('X', 'exit', 'mission change: the only goal completes and mission 2 starts', ['n', 'x'],
-                objects=[trig, goal], links=[Link('exit_trig', 'exit_goal', 'ControlDevice')],
-                dml_post=['+QuestVar "goal_state_0" = 0', '+QuestVar "goal_visible_0" = 1'],
-                places=[Place('walk into the exit room', stand(0, 122), 'exit', next_start=(0.0, -16.0, 3.0))])
+                objects=objs, links=links, dml_post=post,
+                places=[Place('walk into the exit trigger', stand(0, 104), 'exit', next_start=(0.0, -16.0, 3.0),
+                              steps=walk('forward 2', 3000), walk=((0.0, 46.0), (0.0, 122.0)))])
 
 
 ZONES = [_hub(), _doors(), _stairs_drops(), _mantle(), _crawl(), _ladder_rope(), _pool(), _lava(), _elevators(),
@@ -376,18 +400,35 @@ ZONES = [_hub(), _doors(), _stairs_drops(), _mantle(), _crawl(), _ladder_rope(),
 
 
 # ---- mission 2: one room with an exit ----------------------------------------------------------------------------------
-MISSION2 = Zone('M2', 'mission 2 room', 'the mission change arrived; the exit ends the campaign', ['m2'])
 ROOMS['m2'] = Brush('air', (-24, 24, -24, 24, 0, 16), TEX['hub'])
-MISSION2.objects = [Obj('StartingPoint', '"Marker"', stand(0, -16), heading=90,
-                        props=[('Scripts', {'Script 0': '"VictoryCheck"'})])]
-MISSION2.links = [Link('StartingPoint', 'Garrett', 'PlayerFactory')]
-MISSION2.places = [Place('mission 2 start', stand(0, -16), 'stand')]
+ROOMS['m2x'] = Brush('air', (-8, 8, 36, 52, 0, 12), TEX['exit'])     # exit room north of m2
+
+
+def _mission2():
+    start = Obj('StartingPoint', '"Marker"', stand(0, -16), heading=90,
+                props=[('Scripts', {'Script 0': '"VictoryCheck"'})])
+    door = Brush('air', (-3, 3, 24, 36, 0, 9), TEX['wall'], note='doorway m2-m2x')
+    objs, links, post = exit_goal((0, 44, 2), (0, 30, 1))
+    return Zone('M2', 'mission 2 room', 'the mission change arrived; the exit ends the campaign', ['m2', 'm2x'],
+                brushes=[door], objects=[start] + objs, links=[Link('StartingPoint', 'Garrett', 'PlayerFactory')] + links,
+                dml_post=post,
+                places=[Place('mission 2 start', stand(0, -16), 'stand'),
+                        Place('walk into the exit trigger', stand(0, 30), 'end', steps=walk('forward 2', 3000),
+                              walk=((0.0, -16.0), (0.0, 44.0)))])
+
+
+MISSION2 = _mission2()
 
 ARCHETYPE_TARGETS = {'Garrett'}     # link targets that are archetypes, not objects of the mission
 
 AMBIENT = (160, 160, 160)
 
+# Script modules (.osm) every mission loads, as LG's do (all 15 load convict, 13 also gen). Without them no script runs:
+# no StdDoor, StdButton, TrigOBBPlayer, TrapTeleporter, VictoryCheck (Observed 2026-12-09: empty ScrModules chunk;
+# doors, buttons, triggers and the exit did nothing; E1 still cycled, MovingTerrain needs no script).
+SCRIPT_MODULES = ('convict', 'gen')
+
 MISSIONS = {
     1: {'title': 'T2MPFix test range', 'zones': ZONES, 'goal': 'Walk into the exit room (north of the mantle room).'},
-    2: {'title': 'T2MPFix test range: mission 2', 'zones': [MISSION2], 'goal': 'Mission 2 reached.'},
+    2: {'title': 'T2MPFix test range: mission 2', 'zones': [MISSION2], 'goal': 'Mission 2: walk into the exit room (north) to end the test.'},
 }
