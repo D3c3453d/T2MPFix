@@ -73,7 +73,7 @@ Expectations:
 - `stand`: stays standing: z within 0.5 of the start z for the whole wait
 - `fall`: falls and lands: final z = args.land_z (within 0.5)
 - `swim`: ends in the water: final z below args.surface_z
-- `ride`: moves with a moving platform: position changes by at least args.min_move over the wait (the place is repeated until the player stays above args.retry_min_z: the platform position is unknown)
+- `ride`: moves with a moving platform: position changes by at least args.min_move while on it (the place is repeated until the player is still above args.retry_min_z after 1.2 s: the platform position is unknown)
 - `teleport`: passes within 2 of args.dest after walking onto the pad (placing a player inside a trigger does not fire it)
 - `climb`: climbs: final z (args.peak: highest z) at least args.rise above the start (stairs, ladder, rope, mantle); args.rise 0 = must NOT rise
 - `gate`: walks along args.axis (0 x, 1 y) and crosses args.at (args.cross true) or stays short of it (false)

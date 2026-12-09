@@ -249,8 +249,15 @@ class Judge(unittest.TestCase):
         self.assertFalse(self.ride([11.97 - 0.5 * k for k in range(17)] + [3.97] * 130))
         self.assertTrue(self.ride([11.97 - 0.5 * k for k in range(17)] + [3.97 + 0.08 * k for k in range(130)]))
 
-    def test_ride_must_stay_on(self):
-        self.assertFalse(self.ride([3.97] * 15 + [11.97 - 0.1 * k for k in range(100)]))   # ends on the floor, z 3
+    def test_ride_counts_only_while_on(self):
+        p = {'pos': (-72, -84, 3.96), 'expect': 'ride', 'min_move': 6.0, 'retry_min_z': 3.6}
+        rows = lambda xs, zs: [(100 * k, x, -84, z) for k, (x, z) in enumerate(zip(xs, zs))]
+        # slid off a platform that never moved, then walked about on the floor: no ride
+        self.assertFalse(self.tm.judge(p, rows([-72] * 20 + [-72 + 0.2 * k for k in range(100)],
+                                               [3.96] * 20 + [3.0] * 100), '', '')[0])
+        # rode 10 units east, then fell off where the path reverses: a ride
+        self.assertTrue(self.tm.judge(p, rows([-72 + 0.1 * k for k in range(120)] + [-60] * 30,
+                                              [3.96] * 120 + [3.0] * 30), '', '')[0])
 
     def lava(self, damage_fix, n, z=-1.0):
         p = {'pos': (68, -68, -1), 'expect': 'lava', 'surface_z': 0.0}

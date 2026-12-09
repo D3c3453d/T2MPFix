@@ -19,7 +19,7 @@ WAIT = {'stand': 2500, 'fall': 4000, 'swim': 4000, 'ride': 20000, 'teleport': 40
 LAST = ('fall', 'exit', 'end')
 CONTINUE = (311, 429)     # the debrief screen's Continue button (640x480 menu coordinates)
 FROZEN_MS = 1500          # sim time unchanged this long = the mission ended (debrief or menu; L rows keep coming)
-RIDE_LAND_MS = 1200       # a ride target counts as landed this long after the place
+RIDE_LAND_MS = 1200       # a ride target counts as landed if the player is still up this long after the place
 
 
 def rows_after(tel, marker, sim=False):
@@ -88,15 +88,21 @@ def judge(p, rows, log_before, log_after, damage_fix=None, after=None):
     if e == 'swim':
         return last[3] < p['surface_z'], f'{where}; z {last[3]:.2f} (water surface {p["surface_z"]})'
     if e == 'ride':
-        # judged after landing (the place may drop the player onto the platform), and the player must stay on it
-        on = [r for r in rows if r[0] - t0 >= RIDE_LAND_MS]
+        # judged from landing (the place may drop the player onto the platform) until the player first drops below
+        # retry_min_z (off the platform: placed near its edge, a rider can slide off where the path reverses)
+        on = []
+        for r in rows:
+            if r[0] - t0 < RIDE_LAND_MS:
+                continue
+            if r[3] < p['retry_min_z']:
+                break
+            on.append(r)
         if not on:
-            return False, f'{where}; no rows after landing'
+            return False, f'{where}; not on the platform after landing'
         span = max(max(r[i] for r in on) - min(r[i] for r in on) for i in (1, 2, 3))   # extent along x, y or z
-        low = min(r[3] for r in on)
-        return span >= p['min_move'] and low >= p['retry_min_z'], (
-            f'{where}; moved up to {span:.2f} after landing (want >= {p["min_move"]}), lowest z {low:.2f} '
-            f'(want >= {p["retry_min_z"]}: stayed on)')
+        secs = (on[-1][0] - on[0][0]) / 1000
+        return span >= p['min_move'], (f'{where}; moved {span:.2f} while on it for {secs:.1f} s after landing '
+                                       f'(want >= {p["min_move"]})')
     if e == 'teleport':
         d = min(math.dist(r[1:], p['dest']) for r in rows)
         return d <= 2.0, f'{where}; came within {d:.2f} of the destination {p["dest"]}'
@@ -140,6 +146,7 @@ def main():
     tel = f'{lanes.TEST}/{a.lane}/T2MPFix_tel.csv'
     log = f'{lanes.TEST}/{a.lane}/T2MPFix.log'
     results, fails = [], 0
+    lanes.park_cursor()   # a pointer over the game window turns the player, which breaks walks and frob aim
     lanes.unfocus()
     todo = [(z, k, p) for z in zones if not keep or z['key'] in keep for k, p in enumerate(z['places'])
             if (p['expect'] == 'lava') == a.lava]
@@ -163,16 +170,21 @@ def run_one(a, z, k, p, tel, log):
     damage_fix = ini_value(f'{lanes.TEST}/{a.lane}/T2MPFix.ini', 'damage_fix')
     ends = p['expect'] in ('exit', 'end')
     after = None
-    for attempt in range(8 if 'retry_min_z' in p else 1):
+    if 'retry_min_z' in p:
+        # the platform position is unknown: probe with short places until the player is still up after RIDE_LAND_MS
+        # (landed on it), then ride; the judge gets the probe's rows followed by the ride's
+        for attempt in range(20):
+            lanes.qa(a.lane, f'{cmd}; wait {RIDE_LAND_MS + 100}; status')
+            rows = rows_after(tel, f'qa {cmd}')
+            if rows and rows[-1][3] >= p['retry_min_z']:
+                break
+            print(f'     {z["key"]} attempt {attempt + 1}: not on the platform (z {rows[-1][3] if rows else "?"})',
+                  flush=True)
+        lanes.qa(a.lane, '; '.join(['cmd mark ride'] + p.get('steps', []) + [f'wait {WAIT[p["expect"]]}', 'status']))
+        rows = rows + rows_after(tel, 'qa cmd mark ride')
+    else:
         lanes.qa(a.lane, '; '.join(pre + [cmd, 'wait 300'] + p.get('steps', []) + [f'wait {WAIT[p["expect"]]}', 'status']))
         rows = rows_after(tel, f'qa {cmd}', sim=ends)
-        if 'retry_min_z' not in p:
-            break
-        early = [r for r in rows if r[0] - rows[0][0] < RIDE_LAND_MS] if rows else []
-        if early and early[-1][3] >= p['retry_min_z']:   # still up after 1.2 s: it landed on the platform
-            break
-        print(f'     {z["key"]} attempt {attempt + 1}: not on the platform (z {early[-1][3] if early else "?"}), retrying',
-              flush=True)
     if ends and frozen(rows):              # the debrief: Continue goes to the next mission or, after the last, the menu
         click = f'click {CONTINUE[0]} {CONTINUE[1]}'
         if a.shots:

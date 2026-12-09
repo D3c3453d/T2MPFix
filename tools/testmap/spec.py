@@ -79,8 +79,8 @@ EXPECT_KINDS = {
     'stand': 'stays standing: z within 0.5 of the start z for the whole wait',
     'fall': 'falls and lands: final z = args.land_z (within 0.5)',
     'swim': 'ends in the water: final z below args.surface_z',
-    'ride': 'moves with a moving platform: position changes by at least args.min_move over the wait (the place is '
-            'repeated until the player stays above args.retry_min_z: the platform position is unknown)',
+    'ride': 'moves with a moving platform: position changes by at least args.min_move while on it (the place is '
+            'repeated until the player is still above args.retry_min_z after 1.2 s: the platform position is unknown)',
     'teleport': 'passes within 2 of args.dest after walking onto the pad (placing a player inside a trigger does not '
                 'fire it)',
     'climb': 'climbs: final z (args.peak: highest z) at least args.rise above the start (stairs, ladder, rope, mantle); '
@@ -351,6 +351,7 @@ def _platform_teleport():
                 objects=objs + [pad, dest], links=links,
                 places=[Place('ride the platform (retries until on it)', stand(-72, -84, 0.5 + LIFT_TOP), 'ride',
                               min_move=6.0, retry_min_z=3.6, on='plat'),
+                        # fires once per game run: a second walk-on in the same run did nothing (Observed)
                         Place('walk onto the teleport pad', stand(-88, -58), 'teleport', dest=(-50.0, -52.0, 3.0),
                               steps=walk('forward 2', 1000))])
 

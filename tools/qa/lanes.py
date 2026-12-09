@@ -163,6 +163,15 @@ def unfocus():
     ps('unfocus.ps1')
 
 
+def park_cursor():
+    """Move the mouse pointer to the bottom-right screen corner. With the QA window subclass the game keeps acting
+    as if focused, and a pointer resting over its window turns the view continuously (Observed 2026-12-09)."""
+    subprocess.run(['powershell.exe', '-NoProfile', '-Command',
+                    'Add-Type -AssemblyName System.Windows.Forms; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; '
+                    '[System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(($b.Right - 1), ($b.Bottom - 1))'],
+                   capture_output=True)
+
+
 # Menu coordinates in the engine's mouse space (screenshot px of the 1008x786 window: ((x-4)/1.6, (y-33)/1.6)).
 MENU = {'multiplayer': (312, 233), 'first_option': (310, 92), 'second_option': (310, 114), 'next': (457, 428),
         'start_game': (329, 286)}
