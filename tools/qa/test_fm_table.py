@@ -43,7 +43,8 @@ class Table(unittest.TestCase):
     def test_lift_rows(self):
         lw = dict(WIN, lift_frames=1200, lift_objs=[77], lift_desync_p50=1.234, lift_desync_max=4.5, lift_shift_ms=-850,
                   lift_shift_err=0.07, path_dev_rel_p95=0.11, path_dev_rel_max=0.22, target_dev_rel_p95=0.33,
-                  target_dev_rel_max=0.44, aim_err_rel_p95=0.55, aim_err_rel_max=0.66, hb_rel_vz_max=6.5)
+                  target_dev_rel_max=0.44, aim_err_rel_p95=0.55, aim_err_rel_max=0.66, hb_rel_vz_max=6.5,
+                  lift_moving_s=12.34, sends_lift_moving_per_s=15.67)
         runs = [('stock', {'windows': {'tm_E_1': lw, 'tm_D_3': WIN, 'tm_D_4': dict(WIN, lift_frames=0, lift_objs=[])}},
                  [target('D', 3, 'door'), target('D', 4, 'door 2'), target('E', 1, 'ride E1')]),
                 ('fixed', {'windows': {'tm_E_1': dict(lw, lift_shift_ms=None, lift_desync_p50=None)}},
@@ -54,9 +55,17 @@ class Table(unittest.TestCase):
         want = {'lift frames': '1200', 'lift': '77', 'desync p50/max': '1.23/4.50', 'shift ms (err)': '-850 (0.07)',
                 'path_dev p95/max': '0.51/1.75', 'path_dev_rel p95/max': '0.11/0.22',
                 'target_dev_rel p95/max': '0.33/0.44',
-                'aim_err_rel p95/max': '0.55/0.66', 'hb |vz| max': '6.50'}
+                'aim_err_rel p95/max': '0.55/0.66', 'hb |vz| max': '6.50',
+                'S/s while the lift moves (s)': '15.7 (12.3)'}
         self.assertEqual({c: t[1][col[c]] for c in want}, want)
         self.assertEqual((t[0][col['shift ms (err)']], t[0][col['desync p50/max']]), ('–', '–/4.50'))
+        new_keys = ('lift_moving_s', 'sends_lift_moving_per_s')
+        short = lw | {'lift_moving_s': 0.2, 'sends_lift_moving_per_s': None}
+        older = {k: v for k, v in lw.items() if k not in new_keys}
+        old = fm_table.lift_rows([('stock', {'windows': {'tm_E_1': w}}, [target('E', 1, 'ride E1')])
+                                  for w in (short, older)])
+        # too short a motion for a rate; a JSON from before item 4
+        self.assertEqual([r[col['S/s while the lift moves (s)']] for r in old], ['– (0.2)', '– (–)'])
         self.assertEqual(len(t[0]), len(fm_table.LIFT_COLS))
 
     def test_unmarked_run_and_markdown(self):

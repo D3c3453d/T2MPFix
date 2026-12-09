@@ -53,6 +53,8 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                the prediction is) and aim_err_rel (|avatar - the receiver's lift - R.target|: the avatar is not where
                its own steering puts it, e.g. pushed by the receiver's lift). hb_rel_speed_max / hb_rel_vz_max: the largest heartbeat velocity (and its |z|) the
                receiver got while relative. Frames without the sender's lift at that moment are skipped.
+               lift_moving_s is the time the sender's own lift moved (>= LIFT_MOVING) under it (its L rows),
+               sends_lift_moving_per_s its send rate then (refine item 4: send_fix on moving terrain; None under 0.5 s).
 Teleports: a step of more than TELEPORT (3) units between two of the sender's L rows (a QA place, a teleport trap)
 breaks the true path: path_dev and lag_ms never match the avatar onto the line between its ends.
 Marks: the sender's M rows `mark X` (bots) and `qa cmd mark X` (testmap.py) open a window labelled X that
@@ -357,17 +359,26 @@ def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF, lift=None):
     return out
 
 
-def lift_metrics(F, hbs, lift):
-    """The lift_* metrics (docstring) of the frames F and received heartbeats hbs; {} without the item-3b columns."""
+def lift_metrics(F, hbs, lift, sends=(), inside=lambda t: True):
+    """The lift_* metrics (docstring) of the frames F, received heartbeats hbs and the sender's sends in the window
+    (inside); {} without the item-3b columns."""
     if lift is None:
         return {}
+    # the sender's own lift moving under it (its L rows): that time, and the sends in it
+    segs = [(a[0], b[0]) for rows in lift.rows.values() for a, b in zip(rows, rows[1:])
+            if 0 < b[0] - a[0] <= LIFT_GAP and inside(a[0]) and inside(b[0])
+            and dist(a[1], b[1]) / (b[0] - a[0]) * 1000 >= LIFT_MOVING]
+    moving_s = sum(b - a for a, b in segs) / 1000
+    st = sorted(s[0] for s in sends)
+    n_moving = sum(bisect.bisect_left(st, b) - bisect.bisect_left(st, a) for a, b in segs)
     LF = [f for f in F if 'relobj' in f]
     def stats(key, n=3):
         xs = [f[key] for f in LF if key in f]
         return {f'{key}_p50': rnd(pct(xs, 0.5), n), f'{key}_p95': rnd(pct(xs, 0.95), n),
                 f'{key}_max': rnd(max(xs, default=float('nan')), n), f'{key}_frames': len(xs)}
     out = {'lift_frames': len(LF), 'lift_objs': sorted({f['relobj'] for f in LF}),
-           'lift_objs_sender': sorted(lift.rows)}
+           'lift_objs_sender': sorted(lift.rows), 'lift_moving_s': round(moving_s, 1),
+           'sends_lift_moving_per_s': round(n_moving / moving_s, 1) if moving_s >= 0.5 else None}
     for key in ('lift_desync', 'path_dev_rel', 'target_dev_rel', 'aim_err_rel'):
         out.update(stats(key))
     sh = lift_shift(LF, lift)
@@ -443,7 +454,7 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None):
         if j >= 0 and H[j][6] & FLAG_RELOBJ:
             rel_s += (b['t'] - a['t']) / 1000
     sends_rel = sum(1 for s in sends if s[6] & FLAG_RELOBJ)
-    return lift_metrics(F, hbs, lift) | {
+    return lift_metrics(F, hbs, lift, sends, inside) | {
         'seconds': round(dur, 1), 'frames': len(F),
         'sender_travelled': round(travelled, 1),
         'warning': 'sender barely moved: this run proves nothing' if travelled < dur else None,

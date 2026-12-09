@@ -389,5 +389,64 @@ check(pt.path_dev(77, 1600, (0.5, 0, 0)) == 0 and near(pt.path_dev(77, 1600, (6,
       and pt.path_dev(77, 1600, (0.5, 0, 0)) == 0 and pt.path_dev(77, 5000, (0, 0, 0)) is None,
       "LiftTrack.path_dev: segment, teleport break, gap break, window")
 check(list(load_lift(ls)) == [77] and len(load_lift(write(L_rows(path)))) == 0, "load_lift: old L rows have no lift")
+# s. the sender's send rate while its own lift moves (refine item 4): the triangle lift moves all the time, the waiting
+# lift 2 s of every 8; sends every 50 ms (fast) or every 1000 ms (stock-like), relative to lift 77. The top level starts
+# 2 s into the run (analyze()), so 8 s of telemetry give 6 s.
+def S_every(ms, t1=8000, rel=77):
+    return [f"S,{t}.000,0,1,{i + 1},1.000,0.000,3.000,{'0410' if rel else '0010'},0,{rel},50.000,0.000,12.000,0,0,0"
+            for i, t in enumerate(range(0, t1, ms))]
+fast = analyze(write(L_lift() + S_every(50)), write(R_lift(shift=0)))
+slow = analyze(write(L_lift() + S_every(1000)), write(R_lift(shift=0)))
+check(near(fast['lift_moving_s'], 6.0, 0.1) and near(fast['sends_lift_moving_per_s'], 20, 0.5)
+      and near(slow['sends_lift_moving_per_s'], 1, 0.2), f"sends while the lift moves: {fast.get('lift_moving_s')} "
+      f"{fast.get('sends_lift_moving_per_s')} {slow.get('sends_lift_moving_per_s')}")
+def lift_pos(t):   # rises 8 in 2 s from t = 1000 (mod 8000), then waits
+    u = min(max(((t % 8000) - 1000) / 2000.0, 0), 1)
+    return (50.0, 0.0, 10 + 8 * u)
+# sends every 1000 ms while the lift waits (stock-like when nothing moves) and every 50 ms while it moves
+# (1000..3000, 9000..11000)
+Sw = [s for s in S_every(50, 16000) if 1000 <= float(s.split(',')[1]) % 8000 < 3000] + \
+     [s for s in S_every(1000, 16000) if not 1000 <= float(s.split(',')[1]) % 8000 < 3000]
+ww = analyze(write(L_lift(0, 16000) + Sw + ["M,8000.000,0,mark second"]), write(R_lift_long(0)))
+check(near(ww['lift_moving_s'], 3.0, 0.1) and near(ww['sends_lift_moving_per_s'], 20, 0.6)
+      and near(ww['windows']['second']['lift_moving_s'], 2.0, 0.1)
+      and near(ww['windows']['second']['sends_lift_moving_per_s'], 20, 0.6),
+      f"a lift that mostly waits: the rest is not counted: {ww['lift_moving_s']} {ww['sends_lift_moving_per_s']} "
+      f"{ww['windows']['second']}")
+def lift_pos(t):   # back to the triangle
+    return (50.0, 0.0, lift_z(t))
+# the sender off the lift for 2.5..4.5 s: that time is not lift time; no lift at all: None
+off = analyze(write(L_lift(on=lambda t: not 2500 <= t < 4500) + S_every(50)), write(R_lift(shift=0)))
+check(near(off['lift_moving_s'], 4.0, 0.1) and near(off['sends_lift_moving_per_s'], 20, 0.6),
+      f"off the lift: {off['lift_moving_s']} {off['sends_lift_moving_per_s']}")
+nolift = analyze(write(L_lift(on=lambda t: False) + S_every(50)), write(R_lift(shift=0)))
+check(nolift['lift_moving_s'] == 0 and nolift['sends_lift_moving_per_s'] is None, f"no lift: {nolift['lift_moving_s']} "
+      f"{nolift['sends_lift_moving_per_s']}")
+# lifts with other speeds and two lifts (review of item 4): the LIFT_MOVING threshold, the 0.5 s minimum, rounding
+def run_lift(liftz, obj=lambda t: 77, t1=10000, send_ms=50):
+    L2, R2 = [], []
+    for t in range(0, t1, 16):
+        o, lp = obj(t), (50.0, 0.0, liftz(t))
+        w = tuple(lp[k] + REL[k] for k in range(3))
+        L2.append(f"L,{t:.3f},0,1,{w[0]:.3f},{w[1]:.3f},{w[2]:.3f},{o},{lp[0]:.3f},{lp[1]:.3f},{lp[2]:.3f}")
+        tg = (REL[0], REL[1], REL[2] + ZOFF)
+        a = tuple(lp[k] + tg[k] for k in range(3))
+        R2.append(f"R,{t:.3f},0,2,00000003,{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},"
+                  f"{tg[0]:.3f},{tg[1]:.3f},{tg[2]:.3f},0,-1,0.0,0,{o},{lp[0]:.3f},{lp[1]:.3f},{lp[2]:.3f}")
+    S2 = [f"S,{t}.000,0,1,{i + 1},1.000,0.000,3.000,0410,0,{obj(t)},50.000,0.000,12.000,0,0,0"
+          for i, t in enumerate(range(0, t1, send_ms))]
+    return analyze(write(L2 + S2), write(R2))
+def ramp(segs):    # [(t_from, t_to, speed u/s)]: z from 10, rising at that speed in each span
+    return lambda t: 10 + sum(v * (min(t, b) - a) / 1000 for a, b, v in segs if t > a)
+t1l = run_lift(ramp([(3000, 5000, 1.0), (5000, 7000, 0.2)]))
+t2l = run_lift(ramp([(3000, 3300, 2.0)]))
+t3l = run_lift(ramp([(3000, 5500, 2.0)]))
+t4l = run_lift(ramp([(3000, 5000, 2.0), (6000, 8000, 2.0)]), obj=lambda t: 77 if t < 5500 else 78)
+check(near(t1l['lift_moving_s'], 2.0, 0.1), f"1 u/s counts, 0.2 u/s doesn't: {t1l['lift_moving_s']}")
+check(t2l['sends_lift_moving_per_s'] is None and near(t2l['lift_moving_s'], 0.3, 0.05),
+      f"0.3 s of motion: no rate: {t2l['lift_moving_s']} {t2l['sends_lift_moving_per_s']}")
+check(near(t3l['lift_moving_s'], 2.5, 0.05), f"2.5 s to 0.1 s: {t3l['lift_moving_s']}")
+check(near(t4l['lift_moving_s'], 4.0, 0.1) and near(t4l['sends_lift_moving_per_s'], 20, 0.6),
+      f"two lifts: {t4l['lift_moving_s']} {t4l['sends_lift_moving_per_s']}")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

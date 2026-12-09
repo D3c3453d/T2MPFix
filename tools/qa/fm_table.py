@@ -20,7 +20,8 @@ COLS = ['zone', 'target', 'mode', 'local', 's', 'moved', 'path_dev p95/max', '>1
 
 
 LIFT_COLS = ['zone', 'target', 'mode', 'lift frames', 'lift', 'desync p50/max', 'shift ms (err)', 'path_dev p95/max',
-             'path_dev_rel p95/max', 'target_dev_rel p95/max', 'aim_err_rel p95/max', 'hb |vz| max']
+             'path_dev_rel p95/max', 'target_dev_rel p95/max', 'aim_err_rel p95/max', 'hb |vz| max',
+             'S/s while the lift moves (s)']
 
 
 def fnum(x, n=2):
@@ -75,7 +76,9 @@ def lift_rows(runs):
                                     f"{fnum(w.get('lift_desync_p50'))}/{fnum(w.get('lift_desync_max'))}",
                                     '–' if sh is None else f"{sh} ({fnum(w.get('lift_shift_err'))})",
                                     f"{fnum(w['path_dev_p95'])}/{fnum(w['path_dev_max'])}", pm('path_dev_rel'),
-                                    pm('target_dev_rel'), pm('aim_err_rel'), fnum(w.get('hb_rel_vz_max'))]))
+                                    pm('target_dev_rel'), pm('aim_err_rel'), fnum(w.get('hb_rel_vz_max')),
+                                    f"{fnum(w.get('sends_lift_moving_per_s'), 1)} "
+                                    f"({fnum(w.get('lift_moving_s'), 1)})"]))
     order = {}
     for mark, _ in out:
         order.setdefault(mark, len(order))

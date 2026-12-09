@@ -17,6 +17,7 @@ extern int g_hook_mask;                  /* [qa] hooks mask, HK_* in fixes.h */
 /* Engine helpers */
 float *model_pos(int obj);               /* physics model position, NULL if none */
 int16_t *obj_facing(int obj);
+void relobj_pos(int relobj, float out[3]);   /* world position of a lift; 0,0,0 for 0 or none */
 void obj_pos_update(int obj, const float *pos, const int16_t *facing);   /* unconditional placement */
 float len3(const float *v);
 

@@ -2,31 +2,38 @@
  *
  * Stock sends a player heartbeat only when the receiver's dead-reckoned guess would be more than 4 units off
  * on an axis (about 1.3/s while moving). This half alone makes the others' stock code steer your avatar from
- * fresh data; with recv_fix on the receiving side it is what lets them interpolate your real path. */
+ * fresh data; with recv_fix on the receiving side it is what lets them interpolate your real path.
+ * On moving terrain (lifts, platforms) the heartbeat is relative to it, so riding counts as moving while the lift
+ * moves (send_rule.h). */
 #include <windows.h>
-#include <string.h>
 #include "engine.h"
 #include "common.h"
 #include "fixes.h"
+#include "send_rule.h"
 
 static int interval_ms;
-static unsigned forced;
+static unsigned forced, forced_relobj, forced_lift;
+static lift_track_t lift;
 
 static int force(uint8_t *lg, uint8_t *hb)
 {
     int obj = FLD(lg, LG_OBJ, int);
-    float *mp = model_pos(obj);
-    if (!mp || memcmp(hb + HB_POS, mp, 12) != 0) return 0;   /* heartbeat not filled in */
-    if (sim_ms() - FLD(lg, LG_LAST_SEND_MS, uint32_t) < (uint32_t)interval_ms) return 0;
-
-    float *pos = (float *)(hb + HB_POS), *vel = (float *)(hb + HB_VEL);
-    float *spos = (float *)(lg + LG_SENT + HB_POS), *svel = (float *)(lg + LG_SENT + HB_VEL);
-    float d[3] = { pos[0] - spos[0], pos[1] - spos[1], pos[2] - spos[2] };
-    int moved = len3(d) > 0.02f;
-    int moving = len3(vel) > 0.05f || len3(svel) > 0.05f;      /* includes the final "stopped" */
-    int turned = FLD(hb, HB_HEADING, uint16_t) != FLD(lg, LG_SENT + HB_HEADING, uint16_t);
-    if (moved || moving || turned) { forced++; return 1; }
-    return 0;
+    /* 0x554fe0 fills the heartbeat on every path except "no physics model" (0x555000; the two null checks after it
+     * can't fail for a real model): with a model, hb holds this frame's state, relative to hb+0x22 when that is set */
+    if (!model_pos(obj)) return 0;
+    int32_t rel = FLD(hb, HB_RELOBJ, int32_t);
+    uint32_t now = sim_ms();
+    float rp[3];
+    relobj_pos(rel, rp);
+    float ls = lift_speed(&lift, rel, rp, now);
+    int why = send_force_why(now - FLD(lg, LG_LAST_SEND_MS, uint32_t), (uint32_t)interval_ms, (float *)(hb + HB_POS),
+                             (float *)(hb + HB_VEL), FLD(hb, HB_HEADING, uint16_t), (float *)(lg + LG_SENT + HB_POS),
+                             (float *)(lg + LG_SENT + HB_VEL), FLD(lg, LG_SENT + HB_HEADING, uint16_t), rel, ls);
+    if (!why) return 0;
+    forced++;
+    if (rel) forced_relobj++;
+    if (why == SEND_WHY_LIFT) forced_lift++;
+    return 1;
 }
 
 static const char *init(const char *ini)
@@ -41,6 +48,10 @@ static const char *init(const char *ini)
     return NULL;
 }
 
-static void exit_(void) { logf_("send_fix: forced sends %u", forced); }
+static void exit_(void)
+{
+    logf_("send_fix: forced sends %u (%u on moving terrain, %u of them only for its motion)", forced, forced_relobj,
+          forced_lift);
+}
 
 const fix_t fix_send = { "send_fix", init, NULL, exit_ };

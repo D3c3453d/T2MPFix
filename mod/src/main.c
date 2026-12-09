@@ -102,9 +102,10 @@ int16_t *obj_facing(int obj)
     return pos ? (int16_t *)(pos + 0x10) : NULL;
 }
 
-/* QA telemetry: the world position of the object a ghost's positions are relative to (a lift, a platform), as the
- * steer adds it (0x553340: position table, translation only); 0, 0, 0 for relobj 0 or an object without a position. */
-static void relobj_pos(int relobj, float out[3])
+/* The world position of the object a ghost's positions are relative to (a lift, a platform), as the steer adds it
+ * (0x553340: position table, translation only); 0, 0, 0 for relobj 0 or an object without a position. Used by the
+ * telemetry and by send_fix (the lift's speed). */
+void relobj_pos(int relobj, float out[3])
 {
     uint8_t *pos = relobj > 0 ? obj_position(relobj) : NULL;
     out[0] = pos ? ((float *)pos)[0] : 0;

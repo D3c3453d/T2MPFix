@@ -45,7 +45,7 @@ the way), and only snaps it into place when it is 12 units off. The fix has two 
 
 | Key | Default | Half | What it does |
 |---|---|---|---|
-| `send_fix` | 1 | sending (`fix_send.c`) | While you move or turn, send your position every 50 ms (measured ~16/s; stock: about 1.3/s) |
+| `send_fix` | 1 | sending (`fix_send.c`) | While you move or turn, or ride a moving lift or platform, send your position every 50 ms (measured ~16/s, ~18/s on a moving lift; stock: about 1.3/s, 0.1–0.3/s on a lift) |
 | `recv_fix` | 1 | receiving (`fix_recv.c`) | Buffer the received positions and place each player on their interpolated real path, about 0.1 s behind, with the engine's own teleport, instead of steering their body through local physics |
 | `send_interval_ms` | 50 | sending | Send interval while moving (receivers also use it as the expected gap) |
 | `delay_min_ms` / `delay_max_ms` | 60 / 300 | receiving | Bounds for the display delay (it adapts to your connection's jitter) |
@@ -145,9 +145,16 @@ Each fix on its own, with every other fix off:
 
 ## Known issues
 
-- Not tested yet: elevators and moving platforms (positions relative to an object fall back to stock
-  steering), ladders, rope arrows, mantling, swimming, saves/loads, mission changes, fan missions,
-  a session over the Internet (network impairment was simulated in the DLL).
+- Elevators and moving platforms (tested on the test FM's lifts): positions are sent relative to the lift. Since
+  v0.3 `send_fix` keeps sending while the lift moves (v0.3 fell back to the stock rate there), and once the
+  receiver interpolates, the avatar stays on its lift (within 0.001). The receiver starts interpolating only after
+  it has seen the sender move with a high heartbeat rate; a rider standing on a lift looks still in its heartbeats,
+  so that took up to 10 s on the lifts in our runs. Until then the avatar is steered as in stock: it drifts off a
+  vertical lift (up to ~10 units) and trails a platform by ~1 unit.
+- Ladders, rope arrows and swimming: remote avatars measured on the test FM with all fixes, within 0.17 of the path
+  (rope 0.56).
+- Not tested yet: mantling, saves/loads, mission changes with clients connected, a session over the Internet
+  (network impairment was simulated in the DLL).
 - AI and other networked objects still use the stock ghost code.
 - NewDark's own MP limits stay: some missions have completion objectives only the host can do (its release notes).
 - Alt-tabbing still pauses that player's game, which stalls things like saving for everyone (stock behaviour).
@@ -173,7 +180,8 @@ check it and publish it.
 
 ## Tests
 
-- `make -C mod test`: unit tests for the interpolation, the damage rule and the hook selection (host gcc).
+- `make -C mod test`: unit tests for the interpolation, the damage rule, the hook selection and `send_fix`'s
+  decision with the lift speed (host gcc).
 - `python3 -I tools/qa/test_analyze.py`: self-test of the analyzer (path deviation, freeze, sink/float offset, lag,
   rest error, mark windows, heartbeat matching and ghost choice, and on lifts the lift desync between the machines
   and the avatar's error in the lift's frame).
@@ -214,6 +222,7 @@ check it and publish it.
 | `mod/src/main.c` | core: exe check, config, log, the ghost hooks the avatar fixes plug into, telemetry, bot, network impairment |
 | `mod/src/fixes.h` | the fix module interface and which ghost hooks are needed (unit tested) |
 | `mod/src/fix_send.c` | fix 1, sending half (`send_fix`): force a heartbeat every 50 ms while moving |
+| `mod/src/send_rule.h` | when `send_fix` forces a heartbeat, and the lift speed (no engine dependencies, unit tested) |
 | `mod/src/fix_recv.c` | fix 1, receiving half (`recv_fix`): sender classification, interpolated placement |
 | `mod/src/fix_steer.c` | fix 2 (`steer_fix`): patch for the stock steering's uninitialized read |
 | `mod/src/fix_players.c` | fix 3 (`max_players`): player cap N+1 |
