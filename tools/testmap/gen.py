@@ -6,7 +6,7 @@ Writes into <dir>:
   tm<N>_br.mis        the template with our brushes (and nothing else changed)
   tm<N>_obj.dml       Create blocks (//@pre phase)
   tm<N>_link.dml      links, metaproperties, stims, quest vars (second dbmod_load)
-  tm<N>_build.cmd     DromEd command file: load, rooms, portalize, DML, lighting, rooms/AI paths, save tm<N>.mis
+  tm<N>_build.cmd     DromEd command file: load, rooms, DML, portalize, lighting, rooms/AI paths, save tm<N>.mis
                       (the tm prefix keeps DromEd's output away from the lane's own MISS<N>.MIS)
   fm/strings/missflag.str, fm/intrface/miss<N>/english/goals.str, fm/fm.cfg
   zones.json          place targets and expectations for tools/qa/testmap.sh
@@ -105,7 +105,7 @@ def build_cmd(n, brushes):
     for i, b in enumerate(brushes, 1):
         if b.room:
             out += [f'brush_select {i}', 'brush_to_room 0']
-    # objects before portalize: moving terrain made after it asserts "didn't generate any cells" (Observed)
+    # objects before portalize (tried for the moving-terrain assert; it asserts either way, see the handoff)
     out += [f'dbmod_load tm{n}_obj.dml', f'dbmod_load tm{n}_link.dml', 'portalize', 'optimize',
             'set_lighting_mode 2', 'ambient %d %d %d' % spec.AMBIENT, 'relight_level 0', 'rooms_compile',
             'ai_build_path_database', f'wr_dump tm{n}_wr', f'save_mission tm{n}.mis', 'quit_game']
