@@ -12,8 +12,9 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                (see offset_warning).
   lag_err      distance to where the player really was at the same moment (lag included).
   lag_ms       along-path lag: t minus the time of the nearest true-path point, on frames where the
-               avatar is on the path (path_dev < 1) and the true speed there is >= 2 u/s. The path window
-               ends at t + 100 ms, so an avatar ahead of the truth reads about -100 at most.
+               avatar is on the path (path_dev < 1), the true speed there is >= 2 u/s and the truth moved
+               on after it (an avatar resting just short of where the player stopped is not lagging). The
+               path window ends at t + 100 ms, so an avatar ahead of the truth reads about -100 at most.
   jumps        frames where the displayed avatar moved more than 3 units at once (visible warps).
   freeze       a run of frames where the true player (shifted by the median lag) moves >= 2 u/s but the
                avatar moves less than 10 % of that; freeze_max_ms is the longest, freezes_gt200 counts
@@ -39,6 +40,8 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
   relobj       S/H flags 0x400 (position relative to the object the player stands on: lift, platform) and
                0x4 (that object changed). Derived from the disassembly, not yet seen in game. relobj_seconds
                is the receiver's time whose latest heartbeat had 0x400; sends_relobj_per_s the sender's rate then.
+Teleports: a step of more than TELEPORT (3) units between two of the sender's L rows (a QA place, a teleport trap)
+breaks the true path: path_dev and lag_ms never match the avatar onto the line between its ends.
 Marks: the sender's M rows `mark X` (bots) and `qa cmd mark X` (testmap.py) open a window labelled X that
 ends at the next mark. The JSON has a `windows` section with the metrics per label (all spans of a label
 together; a freeze across a mark is split between the two windows); --window restricts the top-level
@@ -50,6 +53,8 @@ ZOFF = 1.41            # AvatarZOffset seen in every stored run (H.z - S.z, and 
 OFF_XY_MAX = 0.4       # stored runs: |xy| <= 0.30 (stock, corner cutting biases the median), 0.0 with fixes on
 OFF_Z_TOL = 0.15       # stored runs: z 1.35..1.41
 MOVING = 2.0           # u/s: the true player counts as moving
+TELEPORT = 3.0         # a true-path step longer than this between two L rows is a teleport (QA place, teleport trap):
+                       # a break in the path, not motion
 FLAG_RELOBJ, FLAG_RELOBJ_CHANGED = 0x400, 0x4
 
 
@@ -163,6 +168,21 @@ def pick_ghost(L, Lt, rows, S, H, t0, t1):
     return min(objs, key=score), 'closest track', scores
 
 
+def still(L, Lt, a, b):
+    """True if the truth did not move (> 0.05) from time a to time b (a < b): an avatar matched onto the path just
+    before a stop rests there, it does not lag (its "lag" would grow with the time since the stop). Under 100 ms it
+    can't tell (a player moving at MOVING covers 0.2 in 100 ms, but 0.05 in 25 ms): False."""
+    if b - a < 100:
+        return False
+    end = truth_at(L, Lt, b)
+    i = bisect.bisect_right(Lt, b) - 1
+    while i >= 0 and Lt[i] >= a:
+        if dist(L[i][1:], end) > 0.05:
+            return False
+        i -= 1
+    return dist(truth_at(L, Lt, a), end) <= 0.05
+
+
 def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF):
     """Per-frame values. With lag_med None only path_dev, lag_err, lag_ms and jumps are filled. rest_err is
     measured against the nominal AvatarZOffset (0, 0, zoff), not the fitted offset, which can absorb it."""
@@ -177,6 +197,8 @@ def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF):
         seg = L[max(0, i0 - 1):min(len(L), i1 + 1)]
         best, tau = float('nan'), None
         for a, b in zip(seg, seg[1:]):
+            if dist(a[1:], b[1:]) > TELEPORT:
+                continue   # a teleport: the line between its ends is not a path the avatar could be "on"
             d, u = seg_nearest(shown, a[1:], b[1:])
             if not d > best:  # on a tie the latest point: a resting truth then reads speed 0 below
                 best, tau = d, a[0] + (b[0] - a[0]) * u
@@ -185,7 +207,7 @@ def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF):
         prev = r['after']
         if tau is not None and best < 1.0:
             v = dist(truth_at(L, Lt, tau), truth_at(L, Lt, tau - 100)) / 0.1
-            if v >= MOVING:
+            if v >= MOVING and not still(L, Lt, tau + 100, t):
                 f['lag_ms'] = t - tau
         if lag_med is not None:
             tl = t - lag_med

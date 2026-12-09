@@ -198,6 +198,10 @@ check it and publish it.
   1.29 in a `dromed` lane: see the header of `build.sh` and the "Test missions" sections of
   [docs/NOTES.md](docs/NOTES.md)); the built missions stay outside this repo. Coordinates and expectations:
   [docs/TESTMAP.md](docs/TESTMAP.md).
+- `tools/qa/fm_remote.sh <mode>...`: a remote player's avatar on the test FM (host and client1 lanes, one game run per
+  mode, ~6 min each): the host walks the zones' targets (`testmap.py --marks`, one window per target), client1 watches,
+  `analyze.py` measures every window and `tools/qa/fm_table.py` prints the target × mode table
+  (`python3 -I tools/qa/test_fm_table.py` tests it).
 - `tools/decompile.sh <Thief2MP.exe>` (after `tools/fetch_tools.sh ghidra`): the Ghidra decompile the
   addresses in `mod/src/engine.h` come from. Keep its output local.
 

@@ -223,5 +223,31 @@ with tempfile.TemporaryDirectory() as d:
                    capture_output=True, check=True)
     cli = json.load(open(oj))
     check(cli.get('meta', {}).get('host', {}).get('mode') == 'fixed' and 'path_dev_max' in cli, f"--meta: {list(cli)}")
+# o. a teleport (QA place) in the true path is a break, not motion (refine item 3 review): an avatar resting at the
+# new place must give no lag frames (it read ~1.4 s: the time since the place), and an avatar half-way between the
+# two ends is off the path, not on it
+def hop(t):        # stand at (0, 0, 5), placed to (40, 0, 5) at 3 s, stand there
+    return (0.0, 0.0, 5.0) if t < 3000 else (40.0, 0.0, 5.0)
+tp = analyze(sender(hop, ["M,3300.000,0,qa cmd mark tm_X_0", "M,7000.000,0,qa cmd mark next"]),
+             receiver(lambda t: lift(hop(max(0, t - 150)), 1.5)))
+w = tp['windows']['tm_X_0']
+check(w['lag_frames'] == 0 and w['path_dev_max'] < 0.05, f"teleport read as motion: {w['lag_frames']} lag frames, "
+      f"lag_ms p95 {w['lag_ms_p95']}, path_dev max {w['path_dev_max']}")
+mid = analyze(sender(hop), receiver(lambda t: lift((20.0, 0.0, 5.0) if 3000 <= t < 3400 else hop(t), 1.5)))
+check(mid['path_dev_max'] > 15, f"an avatar on the teleport line counts as on the path: {mid['path_dev_max']}")
+# p. an avatar that rests 0.3 short of where the player stopped is not lagging (it read up to 1.5 s: the time since
+# the stop); while the player walks, its 150 ms lag still counts
+# (walk 3 s, stand 3 s, walk: the fitted offset can't absorb a rest offset that holds only during the stand)
+def short_of_stop(t):
+    return (29.7, 0.0, 5.0) if 3150 <= t < 6150 else walk_stand_walk(max(0, t - 150))
+short = analyze(sender(walk_stand_walk), receiver(lambda t: lift(short_of_stop(t), 1.5)))
+check(near(short['lag_ms_p95'], 150, 20), f"rest just short of the stop reads as lag: {short['lag_frames']} frames, "
+      f"p95 {short['lag_ms_p95']}")
+# q. still() needs 100 ms to tell a stop from a slow walk (2.1 u/s covers 0.04 in 20 ms); a 1 s stop is still
+from analyze import still
+Lq = [(t, 2.1 * min(t, 3000) / 1000, 0.0, 5.0) for t in range(0, 8000, 16)]
+Lqt = [x[0] for x in Lq]
+check(not still(Lq, Lqt, 1000, 1020) and not still(Lq, Lqt, 1000, 1200) and still(Lq, Lqt, 3100, 4100)
+      and not still(Lq, Lqt, 2950, 4100), "still(): 20 ms of a slow walk, a walk, a stop, a walk into a stop")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

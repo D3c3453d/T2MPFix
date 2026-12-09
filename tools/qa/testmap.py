@@ -1,6 +1,7 @@
 """Zone checks on the test FM: place the local player on every target in zones.json and judge telemetry L rows.
 
   python3 -I testmap.py <zones.json> [--lane host] [--zones H,D,...] [--mission 1] [--shots] [--lava] [--damage-fix 0|1]
+                        [--marks]
 
 The game must already be in the mission (lanes.py setup with FM=t2mpfix_test, launch, host_lobby, start). Each target:
 `place x y z`, wait, then the L rows logged after the place command are checked against the target's expectation
@@ -11,6 +12,10 @@ mutation twin, it must FAIL). Prints one line per target and writes results/test
 mode, ini, DLL and FM SHA-256 (lanes.meta), 'targets': [...]}). Exit 1 if any target fails, if a batch's telemetry
 never arrives (that target FAILs), or if the zone list is empty or names an unknown zone.
 tools/qa/testmap.sh runs the whole check (offline tests, build check, the game runs).
+--marks: each target's batch also writes `cmd mark tm_<zone>_<index>` once the player is placed (300 ms after the
+place; for a ride, once on the platform) and before its steps, so analyze.py can cut one window per target from this
+lane's telemetry (the window ends at the next batch's mark); the result lists each target's mark. fm_remote.sh uses it
+to measure a remote player's avatar per zone.
 """
 import argparse, json, math, os, sys, time
 
@@ -252,6 +257,7 @@ def main():
     ap.add_argument('--mission', default='1')
     ap.add_argument('--shots', action='store_true')
     ap.add_argument('--lava', action='store_true', help='run only the lava targets')
+    ap.add_argument('--marks', action='store_true', help='a window mark per target (tm_<zone>_<index>) for analyze.py')
     ap.add_argument('--damage-fix', choices=('0', '1'),
                     help='judge lava against this damage_fix instead of the lane\'s ini (a mutation twin: must FAIL)')
     a = ap.parse_args()
@@ -271,7 +277,8 @@ def main():
     os.makedirs(os.path.join(os.path.dirname(__file__), 'results'), exist_ok=True)
     out = os.path.join(os.path.dirname(__file__), 'results', time.strftime('testmap_%Y%m%d_%H%M%S.json'))
     info = dict(lanes.lane_info(a.lane), mission=a.mission, zones=a.zones, lava=a.lava,
-                damage_fix_override=a.damage_fix, argv=sys.argv[1:], ended=time.strftime('%Y-%m-%d %H:%M:%S'))
+                damage_fix_override=a.damage_fix, marks=a.marks, argv=sys.argv[1:],
+                ended=time.strftime('%Y-%m-%d %H:%M:%S'))
     json.dump({'meta': info, 'targets': results}, open(out, 'w'), indent=1)
     print(f'{len(results) - fails}/{len(results)} targets pass; {out}')
     sys.exit(1 if fails else 0)
@@ -294,13 +301,30 @@ def select_targets(zones, keys, lava):
     return todo, None
 
 
+def mark_label(z, k):
+    """The window mark of target k of zone z (--marks)."""
+    return f'tm_{z["key"]}_{k}'
+
+
+def target_cmds(p, cmd, pre, mark=None):
+    """A target's batch (not a ride): the place, 300 ms to settle, the window mark (--marks), the steps, the wait."""
+    return (pre + [cmd, 'wait 300'] + ([f'cmd mark {mark}'] if mark else []) + p.get('steps', [])
+            + [f'wait {WAIT[p["expect"]]}'])
+
+
+def ride_cmds(p, mark=None):
+    """A ride's batch once the player is on the platform: the ride mark, the window mark (--marks), steps, wait."""
+    return (['cmd mark ride'] + ([f'cmd mark {mark}'] if mark else []) + p.get('steps', [])
+            + [f'wait {WAIT[p["expect"]]}'])
+
+
 def run_one(a, z, k, p, tel, log):
     try:
         return _run_one(a, z, k, p, tel, log)
     except TelemetryTimeout as e:     # review T8: never judge a partial batch
         print(f'FAIL {z["key"]:3} {p["expect"]:8} {p["label"]}: {e}', flush=True)
         return {'zone': z['key'], 'label': p['label'], 'expect': p['expect'], 'pos': p['pos'], 'ok': False,
-                'why': str(e), 'shot': None}
+                'why': str(e), 'shot': None, 'mark': mark_label(z, k) if getattr(a, 'marks', False) else None}
 
 
 def _run_one(a, z, k, p, tel, log):
@@ -312,6 +336,7 @@ def _run_one(a, z, k, p, tel, log):
     damage_fix = a.damage_fix or ini_value(f'{lanes.TEST}/{a.lane}/T2MPFix.ini', 'damage_fix')
     ends = p['expect'] in ('exit', 'end')
     timed = ends or p['expect'] == 'lava'      # rows carry the sim time
+    mark = mark_label(z, k) if getattr(a, 'marks', False) else None
     after = None
     modes = None
     if 'retry_min_z' in p:
@@ -323,10 +348,9 @@ def _run_one(a, z, k, p, tel, log):
                 break
             print(f'     {z["key"]} attempt {attempt + 1}: not on the platform (z {rows[-1][3] if rows else "?"})',
                   flush=True)
-        rows = rows + rows_in(batch(a.lane, ['cmd mark ride'] + p.get('steps', []) + [f'wait {WAIT[p["expect"]]}'],
-                                    tel), 'qa cmd mark ride')
+        rows = rows + rows_in(batch(a.lane, ride_cmds(p, mark), tel), 'qa cmd mark ride')
     else:
-        lines = batch(a.lane, pre + [cmd, 'wait 300'] + p.get('steps', []) + [f'wait {WAIT[p["expect"]]}'], tel)
+        lines = batch(a.lane, target_cmds(p, cmd, pre, mark), tel)
         rows = rows_in(lines, f'qa {cmd}', sim=timed)
         modes = modes_in(lines, f'qa {cmd}')
     if ends and frozen(rows):              # the debrief: Continue goes to the next mission or, after the last, the menu
@@ -345,7 +369,7 @@ def _run_one(a, z, k, p, tel, log):
         batch(a.lane, post, tel)
     print(f'{"PASS" if ok else "FAIL"} {z["key"]:3} {p["expect"]:8} {p["label"]}: {why}', flush=True)
     return {'zone': z['key'], 'label': p['label'], 'expect': p['expect'], 'pos': p['pos'], 'ok': ok, 'why': why,
-            'shot': shot}
+            'shot': shot, 'mark': mark}
 
 
 if __name__ == '__main__':

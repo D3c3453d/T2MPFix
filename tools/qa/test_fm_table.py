@@ -1,0 +1,88 @@
+"""Offline tests of fm_table.py (no game): python3 -I tools/qa/test_fm_table.py"""
+import contextlib, io, json, os, shutil, sys, tempfile, unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fm_table   # noqa: E402
+
+# every value distinct, so a column that shows another key's value is caught
+WIN = {'seconds': 9.6, 'sender_travelled': 12.3, 'warning': None, 'path_dev_p95': 0.512, 'path_dev_max': 1.75,
+       'frames_off_path_gt1': 4, 'jumps_gt3': 1, 'freeze_max_ms': 250, 'freezes_gt200': 2, 'lag_ms_p95': 140.0,
+       'rest_frames': 30, 'rest_err_p95': 0.05, 'rest_err_max': 0.08, 'sends_per_s': 15.9, 'heartbeats_per_s': 14.7,
+       'relobj_seconds': 7.3, 'sends_relobj_per_s': 0.3, 'fixed_frames': 800}
+
+
+def target(zone, k, label, ok=True, mark=True):
+    return {'zone': zone, 'label': label, 'ok': ok, 'mark': f'tm_{zone}_{k}' if mark else None}
+
+
+class Table(unittest.TestCase):
+    def test_rows(self):
+        stock = ('stock', {'windows': {'tm_E_1': dict(WIN, warning='sender barely moved: this run proves nothing',
+                                                       rest_frames=0)}},
+                 [target('E', 1, 'ride E1'), target('PT', 0, 'ride the platform', ok=False)])
+        fixed = ('fixed', {'windows': {'tm_E_1': WIN, 'tm_PT_0': {'error': 'no frames in this window'}}},
+                 [target('E', 1, 'ride E1'), target('PT', 0, 'ride the platform')])
+        t = fm_table.rows([stock, fixed])
+        self.assertEqual([(r[0], r[2]) for r in t], [('E', 'fixed'), ('E', 'stock'), ('PT', 'fixed'), ('PT', 'stock')])
+        e_fixed, e_stock, pt_fixed, pt_stock = t
+        col = {c: i for i, c in enumerate(fm_table.COLS)}
+        self.assertEqual(len(e_fixed), len(fm_table.COLS))
+        want = {'local': 'PASS', 's': '9.6', 'moved': '12.3', 'path_dev p95/max': '0.51/1.75', '>1 off': '4',
+                'jumps': '1', 'freeze max (≥200)': '250 (2)', 'lag_ms p95': '140', 'rest p95/max': '0.05/0.08',
+                'S/s': '15.9', 'H/s': '14.7', 'relobj s': '7.3', 'S/s on relobj': '0.3', 'fixed': '800', 'note': ''}
+        self.assertEqual({c: e_fixed[col[c]] for c in want}, want)
+        self.assertEqual(fm_table.rows([('x', {'windows': {'tm_E_1': dict(WIN, sends_relobj_per_s=None)}},
+                                         [target('E', 1, 'r')])])[0][col['S/s on relobj']], '–')
+        self.assertEqual(e_stock[col['rest p95/max']], '–')                 # no rest frames
+        self.assertIn('barely moved', e_stock[col['note']])
+        self.assertEqual(pt_fixed[col['note']], 'no frames in this window')  # a reason, not an empty cell
+        self.assertEqual(pt_stock[col['note']], 'no window for this mark in summary.json')
+        self.assertEqual(pt_stock[col['local']], 'FAIL')
+        self.assertEqual(len(pt_stock), len(fm_table.COLS))
+
+    def test_unmarked_run_and_markdown(self):
+        t = fm_table.rows([('stock', {'windows': {}}, [target('D', 0, 'a|b', mark=False)])])
+        self.assertIn('without --marks', t[0][-1])
+        md = fm_table.markdown(t).splitlines()
+        self.assertEqual(len(md), 3)
+        self.assertEqual(md[0].count('|'), len(fm_table.COLS) + 1)
+        self.assertEqual(md[2].count('|'), len(fm_table.COLS) + 1)      # a '|' in a label can't add a column
+
+    def run_dir(self, summary=None, skip=()):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        summ = summary or {'windows': {'tm_W_2': WIN}, 'ghost_obj': 51, 'ghost_by': 'heartbeat seq',
+                           'offset': [0.0, 0.0, 1.41], 'warnings': []}
+        for name, obj in (('meta.json', {'host': {'mode': 'fixed'}, 'client1': {'mode': 'stock'}}),
+                          ('testmap.json', {'meta': {}, 'targets': [target('W', 2, 'run off')]}),
+                          ('summary.json', summ)):
+            if name not in skip:
+                with open(os.path.join(d, name), 'w') as f:
+                    json.dump(obj, f)
+        return d
+
+    def test_load_run(self):
+        mode, summ, targets = fm_table.load_run(self.run_dir())
+        self.assertEqual((mode, targets[0]['mark']), ('fixed', 'tm_W_2'))     # the host lane's mode
+        self.assertEqual(fm_table.rows([(mode, summ, targets)])[0][fm_table.COLS.index('S/s')], '15.9')
+
+    def test_main(self):
+        quiet = contextlib.redirect_stdout(io.StringIO())
+        quiet.__enter__()
+        self.addCleanup(quiet.__exit__, None, None, None)
+        md = os.path.join(self.run_dir(), 'table.md')
+        d = self.run_dir()
+        self.assertEqual(fm_table.main([d, '--md', md]), 0)
+        text = open(md).read()
+        self.assertIn('ghost 51 by heartbeat seq', text)
+        self.assertEqual(text.count('| W | run off | fixed |'), 1)               # --md's file is not a run folder
+        sink = self.run_dir({'windows': {'tm_W_2': WIN}, 'warnings': ['offset [0, 0, 4.2] is not ...']})
+        self.assertEqual(fm_table.main([sink, '--md', md]), 0)
+        self.assertIn('offset [0, 0, 4.2]', open(md).read())                    # run-level warnings are shown
+        self.assertEqual(fm_table.main([self.run_dir(skip=('summary.json',))]), 1)
+        self.assertEqual(fm_table.main([self.run_dir({'error': 'no data: 0 L lines, 5 R lines'})]), 1)
+        self.assertEqual(fm_table.main([]), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

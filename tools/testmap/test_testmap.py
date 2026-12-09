@@ -534,6 +534,77 @@ class Judge(unittest.TestCase):
         finally:
             tm.lanes, tm.SYNC_S = old
 
+    def test_marks(self):
+        # --marks (refine item 3): one window per target for analyze.py, opened after the place has settled and before
+        # the steps; without --marks the batches are the old ones
+        tm = self.tm
+        p = {'expect': 'climb', 'steps': ['cmd bind forward 2', 'wait 8000', 'cmd bind forward 0']}
+        old = ['place 1 2 3', 'wait 300'] + p['steps'] + [f'wait {tm.WAIT["climb"]}']
+        self.assertEqual(tm.target_cmds(p, 'place 1 2 3', []), old)
+        self.assertEqual(tm.target_cmds(p, 'place 1 2 3', ['cmd bind crouch'], 'tm_SF_1'),
+                         ['cmd bind crouch', 'place 1 2 3', 'wait 300', 'cmd mark tm_SF_1'] + old[2:])
+        self.assertEqual(tm.target_cmds({'expect': 'fall'}, 'place 1 2 3', [], 'tm_SF_4'),
+                         ['place 1 2 3', 'wait 300', 'cmd mark tm_SF_4', f'wait {tm.WAIT["fall"]}'])
+        r = {'expect': 'ride'}
+        self.assertEqual(tm.ride_cmds(r), ['cmd mark ride', f'wait {tm.WAIT["ride"]}'])
+        self.assertEqual(tm.ride_cmds(r, 'tm_E_1'), ['cmd mark ride', 'cmd mark tm_E_1', f'wait {tm.WAIT["ride"]}'])
+        self.assertEqual(tm.mark_label({'key': 'PT'}, 1), 'tm_PT_1')
+        # analyze.py opens a window per mark, ending at the next batch's mark
+        sys.path.insert(0, os.path.join(HERE, '..', 'qa'))
+        import analyze
+        M = [(0, 'qa cmd mark testmap 1 1'), (5, 'qa place 1 2 3'), (305, 'qa cmd mark tm_SF_1'),
+             (9000, 'qa status'), (9500, 'qa cmd mark testmap 1 2')]
+        self.assertEqual([s for s in analyze.mark_spans(M, 12000) if s[0] == 'tm_SF_1'], [('tm_SF_1', 305, 9500)])
+
+    def test_run_one_passes_the_mark(self):
+        # review of item 3 (T1-T3, T6): --marks must reach the batches and the result, for a plain target, a crouch
+        # target, a ride (probe, then the ride batch) and the timeout path; without --marks no mark at all
+        tm = self.tm
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, 'host'))
+        for fn in ('T2MPFix.log', 'T2MPFix.ini'):
+            open(os.path.join(d, 'host', fn), 'w').close()
+        sent = []
+
+        def fake_batch(lane, cmds, tel):
+            sent.append(cmds)
+            place = next((c for c in cmds if c.startswith('place ')), None)
+            first = f'qa {place}' if place else 'qa cmd mark ride'
+            return [f'M,0,0,{first}', 'L,1,0,1,0,0,9', 'L,9000,0,1,0,9,9', 'M,9001,0,qa status']
+
+        class Lanes:
+            TEST = d
+        old = tm.lanes, tm.batch
+        tm.lanes, tm.batch = Lanes, fake_batch
+        try:
+            class A:
+                lane, damage_fix, shots, marks = 'host', None, False, True
+            stand = {'label': 's', 'expect': 'stand', 'pos': (0, 0, 9)}
+            crouch = dict(stand, crouch=True)
+            ride = {'label': 'r', 'expect': 'ride', 'pos': (0, 0, 9), 'min_move': 6.0, 'retry_min_z': 3.5}
+            for p, k in ((stand, 0), (crouch, 1), (ride, 2)):
+                sent.clear()
+                r = tm.run_one(A, {'key': 'E'}, k, p, 'tel', os.path.join(d, 'host', 'T2MPFix.log'))
+                self.assertEqual(r['mark'], f'tm_E_{k}')
+                marked = [c for c in sent if f'cmd mark tm_E_{k}' in c]
+                self.assertEqual(len(marked), 1, sent)          # once, in the target's own (or the ride's) batch
+                self.assertEqual(marked[0] is sent[-1], not p.get('crouch'))   # crouch: the release batch follows
+            A.marks = False
+            sent.clear()
+            r = tm.run_one(A, {'key': 'E'}, 2, ride, 'tel', os.path.join(d, 'host', 'T2MPFix.log'))
+            self.assertIsNone(r['mark'])
+            self.assertFalse([c for b in sent for c in b if c.startswith('cmd mark tm_')])
+            A.marks = True
+
+            def timeout(lane, cmds, tel):
+                raise tm.TelemetryTimeout('telemetry: never arrived')
+            tm.batch = timeout
+            r = tm.run_one(A, {'key': 'W'}, 3, stand, 'tel', os.path.join(d, 'host', 'T2MPFix.log'))
+            self.assertEqual((r['ok'], r['mark']), (False, 'tm_W_3'))
+        finally:
+            tm.lanes, tm.batch = old
+
     def test_frozen(self):
         self.assertTrue(self.tm.frozen([(100 * k, 0, 0, 3, 500) for k in range(20)]))
         self.assertFalse(self.tm.frozen([(100 * k, 0, 0, 3, 500 + 100 * k) for k in range(20)]))
