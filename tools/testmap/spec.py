@@ -109,6 +109,10 @@ def stand(x, y, floor=0.0):
 
 JUMP = ['cmd bind jump 1', 'wait 400', 'cmd bind jump 0']    # a bare `jump` toggles a held jump (Observed)
 FROB = ['cmd bind use_item 1', 'wait 200', 'cmd bind use_item 0']   # frobs the object in the view centre (Observed)
+# `+lookup` is a held key: it pitches the view up until `-lookup` releases it; a second `+lookup` without the release
+# does nothing (Observed 2026-12-09). Climbing a ladder or rope goes up only while the view is pitched up.
+LOOK_UP = ['cmd bind -lookup', 'cmd bind +lookup', 'wait 1500']
+LOOK_LEVEL = ['cmd bind -lookup', 'cmd bind lookcenter']
 
 
 def walk(verb, ms, jump_at=None, hold=400):
@@ -261,13 +265,17 @@ def _ladder_rope():
     return Zone('LR', 'ladder and rope', 'climbing a ladder and a rope', ['ne', 'e'], brushes=br,
                 objects=[ladder, rope],
                 places=[Place('foot of the ladder', stand(56, 81), 'stand'),
-                        Place('jump onto the ladder and climb', stand(56, 81), 'climb', steps=walk('forward 2', 8000, 300),
-                              rise=8.0),
+                        # forward + jump grabs the ladder; with a level view forward then does nothing (the player hangs
+                        # at z 4.1); with the view up it climbs at about 1.9/s; at the top a level view + forward steps
+                        # onto the ledge (Observed 2026-12-09, same on LG's MISS2 ladder 513)
+                        Place('jump onto the ladder, look up, climb, step onto the ledge', stand(56, 81), 'climb',
+                              steps=walk('forward 2', 1300, 300) + LOOK_UP + ['cmd bind forward 2', 'wait 10000'] +
+                              LOOK_LEVEL + ['wait 2500', 'cmd bind forward 0'], rise=17.5),
                         Place('on the ladder ledge', stand(70, 90, 18), 'stand'),
                         Place('below the rope', stand(76, 60), 'stand'),
                         Place('jump onto the rope, look up, climb, let go', stand(76, 60), 'climb', peak=True, rise=6.0,
-                              steps=walk('forward 2', 1500, 200) + ['cmd bind +lookup', 'wait 800'] +
-                              walk('forward 2', 5000) + JUMP + ['wait 1500', 'cmd bind lookcenter'])])
+                              steps=walk('forward 2', 1500, 200) + LOOK_UP +
+                              walk('forward 2', 5000) + JUMP + ['wait 1500'] + LOOK_LEVEL)])
 
 
 def _pool():
