@@ -184,6 +184,12 @@ check it and publish it.
   must be set: a folder on a Windows drive, as a WSL path, e.g. `/mnt/c/thief_coop_test`). The DLL's QA mode
   (`[qa]` in the ini, see `mod/src/qa.c`) drives the menus and the bots; the game windows must not be the
   foreground window while it runs.
+- `tools/qa/testmap.sh`: the test FM (one zone per feature: doors, stairs, drops, mantling, crawlspace, ladder,
+  rope, pool, lava, lifts, a moving platform, a teleport, AI, items, a mission change) on the host lane (~10 min):
+  offline tests, a build check, every target of `tools/qa/testmap.py`, mission 1 → 2 → campaign end, lava with
+  `damage_fix` 0 and 1. Build the FM first with `tools/testmap/build.sh` (DromEd 1.29 in a `dromed` lane: see the
+  header of `build.sh` and the "Test missions" sections of [docs/NOTES.md](docs/NOTES.md)); the built missions stay
+  outside this repo. Coordinates and expectations: [docs/TESTMAP.md](docs/TESTMAP.md).
 - `tools/decompile.sh <Thief2MP.exe>` (after `tools/fetch_tools.sh ghidra`): the Ghidra decompile the
   addresses in `mod/src/engine.h` come from. Keep its output local.
 
@@ -205,6 +211,7 @@ check it and publish it.
 | `mod/src/proxy.c` | forwards the real `dinput.dll` exports |
 | `mod/third_party/minhook` | MinHook v1.3.3 (BSD-2-Clause, see its LICENSE.txt) |
 | `tools/qa/` | lane control, A/B runner, analyzer, bots |
+| `tools/testmap/` | test FM generator (`spec.py` → `gen.py` → DromEd via `build.sh`), unit tests |
 | `tools/win/` | PowerShell helpers for window placement and screenshots |
 | `tools/re/` | PE, minidump and command-table helpers |
 
