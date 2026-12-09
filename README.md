@@ -187,8 +187,9 @@ check it and publish it.
   decision with the lift speed, and `recv_fix`'s sender classification on simulated streams (frame rates, loss,
   jitter, lifts, stock senders, sequence wrap and restarts) (host gcc).
 - `python3 -I tools/qa/test_analyze.py`: self-test of the analyzer (path deviation, freeze, sink/float offset, lag,
-  rest error, mark windows, heartbeat matching and ghost choice, and on lifts the lift desync between the machines
-  and the avatar's error in the lift's frame).
+  rest error, mark windows, heartbeat matching and ghost choice, on lifts the lift desync between the machines
+  and the avatar's error in the lift's frame, and the avatar's heading error and heartbeat-mode mismatch: crouch,
+  swim, climb).
 - `python3 -I tools/qa/test_lanes.py`: the lane helpers (evidence keeping, run metadata, FM hash); no game needed.
 - `python3 -I tools/testmap/test_testmap.py`: the test FM's spec and generator, `gen.py --check`, and the judges of
   `tools/qa/testmap.py` on made-up telemetry (set `TESTMAP_TEMPLATE` to also test a generation).
@@ -214,8 +215,8 @@ check it and publish it.
 - `tools/qa/fm_remote.sh <mode>...`: a remote player's avatar on the test FM (host and client1 lanes, one game run per
   mode, ~6 min each): the host walks the zones' targets (`testmap.py --marks`, one window per target), client1 watches,
   `analyze.py` measures every window and `tools/qa/fm_table.py` prints the target × mode table and, for lifts and
-  platforms, a table that splits the error into the lift desync and the avatar's own error
-  (`python3 -I tools/qa/test_fm_table.py` tests it).
+  platforms, a table that splits the error into the lift desync and the avatar's own error, and a heading and
+  mode table (`python3 -I tools/qa/test_fm_table.py` tests it).
 - `tools/decompile.sh <Thief2MP.exe>` (after `tools/fetch_tools.sh ghidra`): the Ghidra decompile the
   addresses in `mod/src/engine.h` come from. Keep its output local.
 

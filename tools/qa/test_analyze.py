@@ -448,5 +448,161 @@ check(t2l['sends_lift_moving_per_s'] is None and near(t2l['lift_moving_s'], 0.3,
 check(near(t3l['lift_moving_s'], 2.5, 0.05), f"2.5 s to 0.1 s: {t3l['lift_moving_s']}")
 check(near(t4l['lift_moving_s'], 4.0, 0.1) and near(t4l['sends_lift_moving_per_s'], 20, 0.6),
       f"two lifts: {t4l['lift_moving_s']} {t4l['sends_lift_moving_per_s']}")
+
+# t. heading and mode (refine item 6): L rows end with the sender's heading (u16) and heartbeat mode, R rows with the
+# avatar's drawn heading, its steering target's heading and the mode it is steered with.
+from analyze import ang_diff, FacingTrack, heading as parse_heading
+def deg(d):        # degrees -> engine heading
+    return round(d * 65536 / 360) % 65536
+def turn(t, h0=0.0, rate=90.0, t_from=2500, t_to=3500):   # turn at `rate` deg/s in [t_from, t_to]
+    return deg(h0 + rate * (min(max(t, t_from), t_to) - t_from) / 1000)
+def crouch(t):     # crouched 4..6 s
+    return 1 if 4000 <= t < 6000 else 0
+def run_facing(shown_h, shown_m, walk=path_stop, true_h=turn, true_m=crouch, lag=200, target_h=None, l_cols=True,
+               r_cols=True, extra=()):
+    L2, R2 = [], []
+    for t in range(0, 8000, 16):
+        p = walk(t)
+        row = f"L,{t:.3f},0,1,{p[0]:.3f},{p[1]:.3f},{p[2]:.3f},0,0.000,0.000,0.000"
+        L2.append(row + (f",{true_h(t)},{true_m(t)}" if l_cols else ""))
+        a = lift(walk(max(0, t - lag)))
+        row = (f"R,{t:.3f},0,2,00000003,{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},"
+               f"{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},1,0,100.0,0,0,0.000,0.000,0.000")
+        h = shown_h(t)
+        R2.append(row + (f",{h},{(target_h or shown_h)(t)},{shown_m(t)}" if r_cols else ""))
+    return analyze(write(L2 + list(extra)), write(R2))
+check(ang_diff(deg(350), deg(10)) == ang_diff(deg(10), deg(350)) and near(ang_diff(deg(350), deg(10)), 20, 0.01)
+      and near(ang_diff(0, 32768), 180, 1e-9) and ang_diff(5, 5) == 0, "ang_diff")
+check(parse_heading('-1') is None and parse_heading('65535') == 65535, "heading()")
+ft = FacingTrack([(0, deg(350), 0), (100, deg(10), 0)])
+check(near(ang_diff(ft.heading_at(50), 0), 0, 0.01), f"heading_at interpolates across 0: {ft.heading_at(50)}")
+# a. the avatar turns and crouches 200 ms after the sender: facing lag 200, no error, no mode mismatch
+fa = run_facing(lambda t: turn(t - 200), lambda t: crouch(t - 200))
+check(near(fa['facing_lag_ms'], 200, 25), f"facing lag should be 200: {fa['facing_lag_ms']}")
+check(fa['facing_err_max'] < 1.0 and fa['facing_err_frames'] > 300, f"facing error on a good run: {fa['facing_err_max']}")
+check(fa['facing_rest_err_max'] < 0.1 and fa['facing_rest_err_frames'] > 200,
+      f"facing at rest: {fa['facing_rest_err_max']} {fa['facing_rest_err_frames']}")
+check(fa['facing_aim_err_max'] == 0, f"aim: {fa['facing_aim_err_max']}")
+check(fa['mode_mismatch_frames'] == 0 and fa['mode_frames'] > 300 and fa['mode_mismatch_pairs'] == {},
+      f"mode on a good run: {fa['mode_mismatch_frames']} {fa['mode_mismatch_pairs']}")
+check(near(fa['mode_true_s']['1'], 2.0, 0.05) and near(fa['mode_shown_s']['1'], 2.0, 0.05),
+      f"seconds per mode: {fa['mode_true_s']} {fa['mode_shown_s']}")
+# b. the avatar's heading sticks at 27 deg from 3 s (a lost "stopped" heartbeat): the error at rest is 45, and the
+#    target (the true lagged heading) shows the avatar did not take it
+fb = run_facing(lambda t: turn(min(t, 3000) - 200), lambda t: crouch(t - 200), target_h=lambda t: turn(t - 200))
+check(near(fb['facing_rest_err_max'], 90 - 27, 0.5) and near(fb['facing_rest_err_p50'], 63, 0.5),
+      f"stuck heading at rest: {fb['facing_rest_err_p50']} {fb['facing_rest_err_max']}")
+check(near(fb['facing_err_max'], 63, 0.5) and near(fb['facing_aim_err_max'], 63, 0.5),
+      f"stuck heading: {fb['facing_err_max']} {fb['facing_aim_err_max']}")
+# c. the avatar never crouches: a mismatch only where the sender was crouched for the whole [t - 1.5 s, t + 0.1 s]
+fc = run_facing(lambda t: turn(t - 200), lambda t: 0)
+check(near(fc['mode_mismatch_max_ms'], 400, 20) and set(fc['mode_mismatch_pairs']) == {'1->0'}
+      and near(fc['mode_mismatch_frames'], 25, 2), f"never crouches: {fc['mode_mismatch_max_ms']} "
+      f"{fc['mode_mismatch_pairs']} {fc['mode_mismatch_frames']}")
+check('1' not in fc['mode_shown_s'], f"shown: {fc['mode_shown_s']}")
+#    the avatar stays crouched after 6 s: a mismatch from 7.5 s to the end of the run
+fd = run_facing(lambda t: turn(t - 200), lambda t: 1 if t >= 4200 else 0)
+check(set(fd['mode_mismatch_pairs']) == {'0->1'} and near(fd['mode_mismatch_max_ms'], 7984 - 7500, 20),
+      f"stays crouched: {fd['mode_mismatch_pairs']} {fd['mode_mismatch_max_ms']}")
+# d. old telemetry on either side: no facing/mode keys (and no facing_lag_ms)
+for kw in (dict(l_cols=False), dict(r_cols=False)):
+    fo = run_facing(lambda t: turn(t - 200), lambda t: crouch(t - 200), **kw)
+    check(not any(k.startswith(('facing', 'mode_')) for k in fo), f"old telemetry {kw}: "
+          f"{[k for k in fo if k.startswith(('facing', 'mode_'))]}")
+# e. a turn through north (300 -> 30 deg at 90 deg/s): no 300-degree errors
+fe = run_facing(lambda t: turn(t - 100, h0=300), lambda t: 0, true_h=lambda t: turn(t, h0=300), true_m=lambda t: 0)
+check(fe['facing_err_max'] < 1.0 and near(fe['facing_lag_ms'], 100, 25), f"wrap: {fe['facing_err_max']} "
+      f"{fe['facing_lag_ms']}")
+# f. stock-like: the heading arrives at once while the position lags 1 s; the facing lag is fitted on its own (0),
+#    not taken from the position lag (which would read an 18-degree error during the turn)
+ff = run_facing(lambda t: turn(t), lambda t: crouch(t), walk=path, lag=1000)
+check(ff['facing_lag_ms'] == 0 and ff['facing_err_max'] < 1.0 and ff['lag_ms_median_used'] > 800,
+      f"stock-like heading: {ff['facing_lag_ms']} {ff['facing_err_max']} {ff['lag_ms_median_used']}")
+#    a sender that never turns: the facing lag falls back to the position lag
+fg = run_facing(lambda t: 0, lambda t: 0, true_h=lambda t: 0, true_m=lambda t: 0)
+check(fg['facing_lag_ms'] == fg['lag_ms_median_used'] and fg['facing_err_max'] == 0, f"no turn: {fg['facing_lag_ms']}")
+# g. -1 heading (no position) is skipped; per-window values
+fh = run_facing(lambda t: -1 if t < 3000 else turn(t - 200), lambda t: crouch(t - 200),
+                extra=["M,3000.000,0,mark a", "M,5000.000,0,mark b"])
+check(fh['facing_err_frames'] < fa['facing_err_frames'] and fh['facing_err_max'] < 1.0,
+      f"-1 rows skipped: {fh['facing_err_frames']} {fh['facing_err_max']}")
+check(near(fh['windows']['a']['mode_true_s'].get('1', 0), 1.0, 0.05)
+      and near(fh['windows']['b']['mode_true_s'].get('1', 0), 1.0, 0.05)
+      and fh['windows']['b']['facing_rest_err_frames'] > 0, f"windows: {fh['windows']['a']['mode_true_s']} "
+      f"{fh['windows']['b']['mode_true_s']}")
+# t (review of item 6). The facing lag is fitted on the avatar's turning frames: with 300 ms turns and a 600 ms lag,
+# frames picked by the sender's turning read 200 (every lag >= 400 matched equally, the smallest won)
+from analyze import fit_facing_lag, load_facing
+def short(t, dur=300):   # 300 ms turns at 120 deg/s every 3 s
+    k, r = divmod(t, 3000); return deg(k * 120 * dur / 1000 + 120 * min(max(r - 1000, 0), dur) / 1000)
+ft6 = FacingTrack([(t, short(t), 0) for t in range(0, 30000, 16)])
+check(fit_facing_lag(ft6, [dict(t=t, facing=short(t - 600)) for t in range(2000, 30000, 16)], 999) == 600,
+      "short turns, long lag")
+# a cut-off last L line (game killed mid-write) is skipped, not a crash; mode -1 (before the first decide) is no mode
+good_l = "L,100.000,0,1,1.000,0.000,5.000,0,0.000,0.000,0.000,1000,0"
+for cut in ("L,116.000,0,1,1.000,0.000,5.000,0,0.000,0.000,0.000,10", "L,116.000,0,1,1.000,0.000,5.000,0,0.000,0.000,0.000,1000,"):
+    try:
+        check(len(load_facing(write([good_l, cut]))) == 1, f"cut-off L line: {cut}")
+    except Exception as e:
+        check(False, f"cut-off L line raised {e!r}")
+check(load_facing(write(["L,100.000,0,1,1.000,0.000,5.000,0,0.000,0.000,0.000,1000,-1"]))[0][2] is None, "mode -1")
+k2 = run_facing(lambda t: turn(t - 200), lambda t: 0, true_m=lambda t: -1 if t < 500 else 0)
+check('-1' not in k2['mode_true_s'], f"-1 in mode_true_s: {k2['mode_true_s']}")
+# a backward turn through north (30 -> 300 deg) interpolates on the short arc
+ftb = FacingTrack([(0, deg(10), 0), (100, deg(350), 0)])
+check(near(ang_diff(ftb.heading_at(50), 0), 0, 0.01), f"backward wrap: {ftb.heading_at(50)}")
+k3 = run_facing(lambda t: turn(t - 100, h0=30, rate=-90), lambda t: 0, true_h=lambda t: turn(t, h0=30, rate=-90),
+                true_m=lambda t: 0)
+check(k3['facing_err_max'] < 1.0 and near(k3['facing_lag_ms'], 100, 25), f"backward wrap: {k3['facing_err_max']} "
+      f"{k3['facing_lag_ms']}")
+# turning in place (standing from 3 s, turning 4.5..5.5 s, the avatar 200 ms behind) is not rest; walking never is
+tip = lambda t: turn(t, t_from=4500, t_to=5500)
+k4 = run_facing(lambda t: tip(t - 200), lambda t: 0, true_h=tip, true_m=lambda t: 0)
+check(k4['facing_rest_err_max'] is not None and k4['facing_rest_err_max'] < 1.0,
+      f"turn in place counted as rest: {k4['facing_rest_err_max']}")
+k5 = run_facing(lambda t: turn(t - 200), lambda t: 0, walk=path, true_m=lambda t: 0)
+check(k5['facing_rest_err_frames'] == 0, f"rest frames while walking: {k5['facing_rest_err_frames']}")
+# mismatches count only in their own window; two runs: the max is the longest, not the sum
+k6 = run_facing(lambda t: turn(t - 200), lambda t: 0, extra=["M,3000.000,0,mark a", "M,7000.000,0,mark b"])
+wa, wb = k6['windows']['a'], k6['windows']['b']
+check(wb['mode_mismatch_frames'] == 0 and wb['mode_mismatch_pairs'] == {} and wb['mode_mismatch_max_ms'] == 0
+      and near(wa['mode_mismatch_frames'], 25, 2), f"window mismatch: a {wa['mode_mismatch_frames']} b "
+      f"{wb['mode_mismatch_frames']} {wb['mode_mismatch_pairs']} {wb['mode_mismatch_max_ms']}")
+def run_long(shown_h, shown_m, true_h, true_m, end):
+    L2, R2 = [], []
+    for t in range(0, end, 16):
+        p, a = path_stop(t), lift(path_stop(max(0, t - 200)))
+        L2.append(f"L,{t:.3f},0,1,{p[0]:.3f},{p[1]:.3f},{p[2]:.3f},0,0.000,0.000,0.000,{true_h(t)},{true_m(t)}")
+        R2.append(f"R,{t:.3f},0,2,00000003,{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},"
+                  f"{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},1,0,100.0,0,0,0.000,0.000,0.000,{shown_h(t)},{shown_h(t)},"
+                  f"{shown_m(t)}")
+    return analyze(write(L2), write(R2))
+cr2 = lambda t: 1 if 4000 <= t < 6000 or 9000 <= t < 11000 else 0
+k7 = run_long(lambda t: turn(t - 200), lambda t: 0, turn, cr2, 13000)
+check(near(k7['mode_mismatch_max_ms'], 400, 20) and near(k7['mode_mismatch_frames'], 50, 3),
+      f"two runs: {k7['mode_mismatch_max_ms']} {k7['mode_mismatch_frames']}")
+# p95 and max are what they say: 10 deg off on every 10th frame, 30 deg on one frame
+def noisy(t):
+    base = turn(t - 200)
+    return (base + deg(30)) % 65536 if t == 6000 else (base + deg(10)) % 65536 if (t // 16) % 10 == 0 else base
+k8 = run_facing(noisy, lambda t: 0, true_m=lambda t: 0)
+check(near(k8['facing_err_p50'], 0, 0.2) and near(k8['facing_err_p95'], 10, 0.5) and near(k8['facing_err_max'], 30, 0.5),
+      f"percentiles: {k8['facing_err_p50']} {k8['facing_err_p95']} {k8['facing_err_max']}")
+check(isinstance(fg['facing_lag_ms'], int), f"fallback lag type: {fg['facing_lag_ms']!r}")
+# mode changes (review M1): a 0.8 s jump and a 1.4 s crouch the avatar never shows are missed (the windowed mismatch
+# can't see episodes shorter than 1.5 s); shown 40 ms late they are not, and the lag reads 40 ± one 16 ms row (both
+# sides log a change at their first row after it)
+eps = lambda t: 6 if 3000 <= t < 3800 else 1 if 5000 <= t < 6400 else 0
+m1 = run_long(lambda t: 0, lambda t: 0, lambda t: 0, eps, 9000)
+check(m1['mode_mismatch_frames'] == 0 and m1['mode_changes'] == 4 and m1['mode_missed'] == 2
+      and m1['mode_missed_by'] == {'1': 1, '6': 1}, f"missed episodes: {m1['mode_changes']} {m1['mode_missed']} "
+      f"{m1['mode_missed_by']}")
+m2 = run_long(lambda t: 0, lambda t: eps(t - 40), lambda t: 0, eps, 9000)
+check(m2['mode_changes'] == 4 and m2['mode_missed'] == 0 and 24 <= m2['mode_lag_ms_p50'] <= 56
+      and m2['mode_lag_ms_max'] <= 56, f"shown late: {m2['mode_missed']} {m2['mode_lag_ms_p50']} {m2['mode_lag_ms_max']}")
+#   a change in the last 1.5 s of the data can't be judged; one before the analysed span (t0 = 2 s) is not counted
+m3 = run_long(lambda t: 0, lambda t: 0, lambda t: 0, lambda t: 1 if 1000 <= t < 8000 else 0, 9000)
+check(m3['mode_changes'] == 0 and m3['mode_missed'] == 0 and m3['mode_lag_ms_p50'] is None,
+      f"unjudgeable changes: {m3['mode_changes']} {m3['mode_missed']}")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

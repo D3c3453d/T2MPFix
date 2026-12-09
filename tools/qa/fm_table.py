@@ -10,7 +10,11 @@ warnings (an offset outside the AvatarZOffset band: a sink or float that path_de
 docstring. "moved" is the sender's travel in the window: under 1 unit per second the window can't show the avatar
 following anything (analyze.py's `warning`). Below it, a lift table (refine item 3b telemetry) for the windows where
 the receiver's ghost was relative to a lift: the lift desync and its time shift, path_dev in world and in the lift's
-frame, and that relative error split into a wrong steering target and an avatar off its target. Exit 1 if no target of a run has a measured window, or a run folder lacks
+frame, and that relative error split into a wrong steering target and an avatar off its target. Below that, a heading
+and mode table (refine item 6 telemetry) for the windows that have those values: the avatar's heading error (against the
+sender's at t - the run's facing lag, at rest, against its own steering target) in degrees, and the frames whose
+heartbeat mode is none of the sender's modes in the path_dev window, the sender's mode changes the avatar missed
+(not shown within 1.5 s) and the time it took to show the others, with seconds per mode on each side. Exit 1 if no target of a run has a measured window, or a run folder lacks
 a file.
 """
 import json, os, sys
@@ -85,6 +89,40 @@ def lift_rows(runs):
     return [cells for _, cells in sorted(out, key=lambda mc: (order[mc[0]], mc[1][2]))]
 
 
+FACING_COLS = ['zone', 'target', 'mode', 'facing lag ms', 'facing p95/max°', 'at rest p95/max°', 'aim p95/max°',
+               'mode frames', 'mismatch (max ms)', 'true->shown frames', 'changes', 'missed (by mode)',
+               'mode lag ms p50/max', 'sender s per mode', 'avatar s per mode']
+
+
+def per_mode(d):
+    return ' '.join(f'{m}:{x:.1f}' for m, x in d.items()) or '–'
+
+
+def facing_rows(runs):
+    """runs: [(mode, summary, targets)] -> a FACING_COLS row per window with the item-6 values, sorted like rows()."""
+    out = []
+    for mode, summ, targets in runs:
+        wins = summ.get('windows') or {}
+        for t in targets:
+            w = wins.get(t.get('mark')) or {}
+            if 'mode_frames' not in w:
+                continue
+            def pm(key):
+                return f"{fnum(w.get(key + '_p95'), 1)}/{fnum(w.get(key + '_max'), 1)}"
+            out.append((t['mark'], [t['zone'], t['label'], mode, fnum(summ.get('facing_lag_ms')), pm('facing_err'),
+                                    pm('facing_rest_err'), pm('facing_aim_err'), str(w['mode_frames']),
+                                    f"{w['mode_mismatch_frames']} ({w['mode_mismatch_max_ms']})",
+                                    ' '.join(f'{k}:{n}' for k, n in w['mode_mismatch_pairs'].items()) or '–',
+                                    str(w['mode_changes']),
+                                    f"{w['mode_missed']} ({' '.join(f'{k}:{n}' for k, n in w['mode_missed_by'].items()) or '–'})",
+                                    f"{fnum(w['mode_lag_ms_p50'], 0)}/{fnum(w['mode_lag_ms_max'], 0)}",
+                                    per_mode(w['mode_true_s']), per_mode(w['mode_shown_s'])]))
+    order = {}
+    for mark, _ in out:
+        order.setdefault(mark, len(order))
+    return [cells for _, cells in sorted(out, key=lambda mc: (order[mc[0]], mc[1][2]))]
+
+
 def markdown(table, cols=COLS):
     lines = ['| ' + ' | '.join(cols) + ' |', '|' + '---|' * len(cols)]
     lines += ['| ' + ' | '.join(c.replace('|', '/') for c in r) + ' |' for r in table]
@@ -137,6 +175,11 @@ def main(args):
     if lifts:
         text += '\n\nLifts (frames whose ghost is relative to a moving object):\n\n' + \
             markdown(lifts, LIFT_COLS)
+    facing = facing_rows(runs)
+    if facing:
+        text += '\n\nHeading and mode (degrees; heartbeat modes 0 stand, 1 crouch, 2 swim, 3 climb, 6 jump, 7 dead, ' \
+            '10 mantle):\n\n' + \
+            markdown(facing, FACING_COLS)
     print(text)
     if md:
         with open(md, 'w') as f:

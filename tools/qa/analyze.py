@@ -55,6 +55,25 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                receiver got while relative. Frames without the sender's lift at that moment are skipped.
                lift_moving_s is the time the sender's own lift moved (>= LIFT_MOVING) under it (its L rows),
                sends_lift_moving_per_s its send rate then (refine item 4: send_fix on moving terrain; None under 0.5 s).
+  facing_*     (telemetry since refine item 6: L rows carry the sender's heading and heartbeat mode, R rows the avatar's
+               drawn heading, its steering target's heading and the mode the receiver steers it with) headings in
+               degrees, on the shortest arc. facing_lag_ms is the lag that best matches the avatar's heading to the
+               sender's on the frames where the avatar turns (>= TURNING; the run's lag_ms median if it turns too
+               little); facing_err the avatar's heading against the sender's at t - facing_lag_ms; facing_rest_err
+               against the sender's heading now, on frames where the sender has neither moved (> 0.05) nor turned
+               (> REST_DEG) for 1 s (a lost "stopped" heartbeat shows here); facing_aim_err the avatar against its own
+               steering target. The steer does not set the drawn heading: 0x553c30 turns it toward the target at
+               8/s of the difference, 22.5..270 deg/s (Derived), a ~125 ms lag that facing_aim_err and part of
+               facing_lag_ms measure.
+  mode_*       the heartbeat mode (0 stand, 1 crouch, 2 swim, 3 ladder/rope, 6 jump, 7 dead, 10 mantle; 8, 9, 14 are
+               written too, meaning Unknown) the receiver steers the avatar with (its prediction's mode, = the newest
+               heartbeat's) against the sender's. Two views: a frame is a mismatch when the avatar's mode is none of
+               the sender's modes in [t - 1500 ms, t + 100 ms] (the path_dev window: a mode stuck or wrong for longer
+               than that; lag and short episodes do not count): mode_mismatch_frames, mode_mismatch_max_ms (longest
+               run), mode_mismatch_pairs {"true->shown": frames} (true = the sender's mode at t - lag_ms median). And
+               per change: each time the sender's mode changes to m (mode_changes), the avatar must show m within
+               MODE_SHOWN_MS: else it counts in mode_missed / mode_missed_by {m: n}; mode_lag_ms p50/max is the time
+               from the sender's change to the avatar's. mode_true_s / mode_shown_s: seconds per mode on each side.
 Teleports: a step of more than TELEPORT (3) units between two of the sender's L rows (a QA place, a teleport trap)
 breaks the true path: path_dev and lag_ms never match the avatar onto the line between its ends.
 Marks: the sender's M rows `mark X` (bots) and `qa cmd mark X` (testmap.py) open a window labelled X that
@@ -71,13 +90,17 @@ MOVING = 2.0           # u/s: the true player counts as moving
 TELEPORT = 3.0         # a true-path step longer than this between two L rows is a teleport (QA place, teleport trap):
                        # a break in the path, not motion
 FLAG_RELOBJ, FLAG_RELOBJ_CHANGED = 0x400, 0x4
+TURNING = 50.0         # deg/s over 100 ms: the sender turns (the facing lag is fitted on those frames)
+MODE_SHOWN_MS = 1500  # ms: a mode change of the sender not shown on the avatar by then counts as missed
+REST_DEG = 0.5         # deg: the sender's heading counts as unchanged (a resting heading does not change at all)
 
 
 def load(path):
     """L (t, x, y, z), R dicts, H (t, seq, obj, x, y, z, flags, mode, relobj, None, vel),
     S (t, seq, obj, x, y, z, flags, mode, relobj, relobj's world position, vel), M (t, text). Telemetry before refine
-    item 3b has no relobj, relobj position or velocity: R relobj/relpos and H/S [8:] are then None. Older callers use
-    only the leading fields."""
+    item 3b has no relobj, relobj position or velocity: R relobj/relpos and H/S [8:] are then None; before item 6 R
+    facing/facing_target/pmode are None (L's heading and mode: load_facing). Older callers use only the leading
+    fields."""
     L, R, H, S, M = [], [], [], [], []
     with open(path, newline='') as f:
         for line in f:
@@ -92,7 +115,10 @@ def load(path):
                                   target=tuple(map(float, p[11:14])), fixed=int(p[14]), mode=int(p[15]),
                                   fallback=int(p[17]) if len(p) > 17 else 0,
                                   relobj=int(p[18]) if len(p) > 21 else None,
-                                  relpos=tuple(map(float, p[19:22])) if len(p) > 21 else None))
+                                  relpos=tuple(map(float, p[19:22])) if len(p) > 21 else None,
+                                  facing=heading(p[22]) if len(p) > 24 else None,
+                                  facing_target=heading(p[23]) if len(p) > 24 else None,
+                                  pmode=int(p[24]) if len(p) > 24 else None))
                 elif k == 'H':
                     ext = (int(p[10]), None, tuple(map(float, p[11:14]))) if len(p) > 13 else (None, None, None)
                     H.append((float(p[1]), int(p[4]), int(p[3]), float(p[5]), float(p[6]), float(p[7]), int(p[8], 16),
@@ -125,6 +151,109 @@ def load_lift(path):
             if rel:
                 out.setdefault(rel, []).append((t, rp, tuple(pos[k] - rp[k] for k in range(3))))
     return out
+
+
+def heading(text):
+    """A telemetry heading (0..65535, the engine's u16 angle) or None for -1 (no position)."""
+    h = int(text)
+    return None if h < 0 else h % 65536
+
+
+def ang_diff(a, b):
+    """|a - b| in degrees on the shortest arc, headings in 0..65535."""
+    d = (a - b) % 65536
+    return min(d, 65536 - d) * 360 / 65536
+
+
+def load_facing(path):
+    """The sender's heading and heartbeat mode from its L rows (since refine item 6): [(t, heading or None, mode or
+    None)]; [] for older telemetry."""
+    out = []
+    with open(path, newline='') as f:
+        for line in f:
+            p = line.rstrip('\n').split(',')
+            if p[0] != 'L' or len(p) < 13:
+                continue
+            try:
+                m = int(p[12])
+                out.append((float(p[1]), heading(p[11]), None if m < 0 else m))
+            except ValueError:
+                continue
+    return out
+
+
+class FacingTrack:
+    """The sender's heading and mode (load_facing), looked up by time."""
+    def __init__(self, rows):
+        self.h = sorted((t, h) for t, h, _ in rows if h is not None)
+        self.ht = [x[0] for x in self.h]
+        self.m = sorted((t, m) for t, _, m in rows if m is not None)
+        self.mt = [x[0] for x in self.m]
+
+    def heading_at(self, t):
+        """The sender's heading at time t, interpolated on the shortest arc (clamped at the ends); None without rows."""
+        if not self.h:
+            return None
+        i = bisect.bisect_left(self.ht, t)
+        if i <= 0:
+            return self.h[0][1]
+        if i >= len(self.h):
+            return self.h[-1][1]
+        (ta, a), (tb, b) = self.h[i - 1], self.h[i]
+        d = (b - a) % 65536
+        if d > 32768:
+            d -= 65536
+        u = (t - ta) / (tb - ta) if tb > ta else 0
+        return (a + d * u) % 65536
+
+    def turn_rate(self, t):
+        """deg/s over the 100 ms before t."""
+        a, b = self.heading_at(t - 100), self.heading_at(t)
+        return None if a is None else ang_diff(a, b) * 10
+
+    def resting(self, t, span=1000):
+        """True if the heading stayed within REST_DEG of the heading at t over [t - span, t] (and rows cover it)."""
+        if not self.h or self.ht[0] > t - span:
+            return False
+        here = self.heading_at(t)
+        i0, i1 = bisect.bisect_left(self.ht, t - span), bisect.bisect_right(self.ht, t)
+        return all(ang_diff(h, here) <= REST_DEG for _, h in self.h[max(0, i0 - 1):i1])
+
+    def mode_at(self, t):
+        """The sender's mode at time t (its latest row at or before t), None before the first."""
+        i = bisect.bisect_right(self.mt, t) - 1
+        return self.m[i][1] if i >= 0 else None
+
+    def modes_in(self, a, b):
+        """The sender's modes during [a, b]."""
+        i0, i1 = bisect.bisect_right(self.mt, a), bisect.bisect_right(self.mt, b)
+        out = {m for _, m in self.m[i0:i1]}
+        first = self.mode_at(a)
+        if first is not None:
+            out.add(first)
+        return out
+
+
+def fit_facing_lag(facing, rows, fallback):
+    """The lag (0..1500 ms by 25) at which the avatar's heading best matches the sender's (median error), fitted on
+    frames where the avatar turns (>= TURNING over the ~100 ms before; frames picked by the sender's turning would
+    favour too short a lag once the lag exceeds about half a turn); ties go to the smaller lag. `fallback` (rounded)
+    when fewer than 10 such frames."""
+    av = [(r['t'], r['facing']) for r in rows if r.get('facing') is not None]
+    avt = [x[0] for x in av]
+    def av_rate(i):   # the avatar's own turn rate over the ~100 ms before frame i (deg/s)
+        j = bisect.bisect_left(avt, av[i][0] - 100)
+        dt = av[i][0] - av[j][0]
+        return ang_diff(av[i][1], av[j][1]) / dt * 1000 if dt >= 50 else 0
+    fr = [dict(t=t, facing=h) for i, (t, h) in enumerate(av) if av_rate(i) >= TURNING][::3]
+    if len(fr) < 10:
+        return round(fallback)
+    best = None
+    for lag in range(0, 1501, 25):
+        m = statistics.median(ang_diff(r['facing'], facing.heading_at(r['t'] - lag)) for r in fr)
+        if best is None or m < best[1] - 1e-9:
+            best = (lag, m)
+    return best[0]
 
 
 LIFT_GAP = 200         # ms: the sender's lift rows further apart than this don't bracket a moment (it left the lift)
@@ -291,10 +420,11 @@ def still(L, Lt, a, b):
     return dist(truth_at(L, Lt, a), end) <= 0.05
 
 
-def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF, lift=None):
+def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF, lift=None, facing=None, facing_lag=None):
     """Per-frame values. With lag_med None only path_dev, lag_err, lag_ms and jumps are filled. rest_err is
     measured against the nominal AvatarZOffset (0, 0, zoff), not the fitted offset, which can absorb it. With a
-    LiftTrack, frames whose ghost is relative to an object get the lift_* values (docstring)."""
+    LiftTrack, frames whose ghost is relative to an object get the lift_* values (docstring). With a FacingTrack and
+    facing_lag (ms), frames with the item-6 columns get the facing_* and mode values."""
     Rt = [r['t'] for r in rows]
     out = []
     prev = None
@@ -355,6 +485,17 @@ def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF, lift=None):
                 if d is not None:
                     f[key] = d
             f['aim_err_rel'] = dist(rel, target)
+        if facing is not None and facing_lag is not None:
+            tf = t - facing_lag
+            if r.get('facing') is not None and facing.h:
+                f['facing_err'] = ang_diff(r['facing'], facing.heading_at(tf))
+                if r.get('facing_target') is not None:
+                    f['facing_aim_err'] = ang_diff(r['facing'], r['facing_target'])
+                if 'rest_err' in f and facing.resting(t):
+                    f['facing_rest_err'] = ang_diff(r['facing'], facing.heading_at(t))
+            if r.get('pmode') is not None and facing.m and facing.mt[0] <= t - 1500:
+                f['mode_shown'], f['mode_true'] = r['pmode'], facing.mode_at(t - lag_med)
+                f['mode_ok'] = r['pmode'] in facing.modes_in(t - 1500, t + 100)
         out.append(f)
     return out
 
@@ -389,7 +530,68 @@ def lift_metrics(F, hbs, lift, sends=(), inside=lambda t: True):
     return out
 
 
-def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None):
+def facing_metrics(fr, keep, rows, facing, inside, all_rows):
+    """The facing_* and mode_* metrics (docstring) of the frames fr where keep is true; {} without the item-6
+    columns."""
+    if facing is None:
+        return {}
+    F = [f for f, k in zip(fr, keep) if k]
+    def stats(key):
+        xs = [f[key] for f in F if key in f]
+        return {f'{key}_p50': rnd(pct(xs, 0.5), 1), f'{key}_p95': rnd(pct(xs, 0.95), 1),
+                f'{key}_max': rnd(max(xs, default=float('nan')), 1), f'{key}_frames': len(xs)}
+    out = {}
+    for key in ('facing_err', 'facing_rest_err', 'facing_aim_err'):
+        out.update(stats(key))
+    # mode mismatch runs: consecutive kept frames, broken by a frame outside the window (like the freeze runs)
+    runs, cur, pairs_m = [], 0.0, {}
+    for f, k in zip(fr, keep):
+        if k and f.get('mode_ok') is False:
+            cur += f.get('dt', 0.0)
+            key = f"{f['mode_true']}->{f['mode_shown']}"
+            pairs_m[key] = pairs_m.get(key, 0) + 1
+        elif cur:
+            runs.append(cur); cur = 0.0
+    if cur:
+        runs.append(cur)
+    # per change of the sender's mode: when (if) the avatar shows the new mode
+    Rm = [(r['t'], r['pmode']) for r in all_rows if r.get('pmode') is not None]
+    Rmt = [x[0] for x in Rm]
+    changes, missed, lags = 0, {}, []
+    for a, b in zip(facing.m, facing.m[1:]):
+        # only changes inside the window that the avatar's rows cover from the change to MODE_SHOWN_MS after it
+        if a[1] == b[1] or not inside(b[0]) or not Rmt or b[0] < Rmt[0] or b[0] + MODE_SHOWN_MS > Rmt[-1]:
+            continue
+        changes += 1
+        i = bisect.bisect_left(Rmt, b[0])
+        while i < len(Rm) and Rm[i][0] <= b[0] + MODE_SHOWN_MS and Rm[i][1] != b[1]:
+            i += 1
+        if i < len(Rm) and Rm[i][0] <= b[0] + MODE_SHOWN_MS:
+            lags.append(Rm[i][0] - b[0])
+        else:
+            missed[str(b[1])] = missed.get(str(b[1]), 0) + 1
+    true_s, shown_s = {}, {}
+    for a, b in zip(facing.m, facing.m[1:]):
+        if inside(a[0]) and inside(b[0]) and b[0] - a[0] < 200:
+            true_s[str(a[1])] = true_s.get(str(a[1]), 0.0) + (b[0] - a[0]) / 1000
+    for a, b in zip(rows, rows[1:]):
+        if a.get('pmode') is not None and inside(a['t']) and inside(b['t']) and b['t'] - a['t'] < 200:
+            shown_s[str(a['pmode'])] = shown_s.get(str(a['pmode']), 0.0) + (b['t'] - a['t']) / 1000
+    out.update({
+        'mode_frames': sum('mode_ok' in f for f in F),
+        'mode_mismatch_frames': sum(f.get('mode_ok') is False for f in F),
+        'mode_mismatch_max_ms': round(max(runs, default=0.0)),
+        'mode_mismatch_pairs': dict(sorted(pairs_m.items())),
+        'mode_changes': changes, 'mode_missed': sum(missed.values()),
+        'mode_missed_by': dict(sorted(missed.items(), key=lambda kv: int(kv[0]))),
+        'mode_lag_ms_p50': rnd(pct(lags, 0.5), 0), 'mode_lag_ms_max': rnd(max(lags, default=float('nan')), 0),
+        'mode_true_s': {m: round(x, 1) for m, x in sorted(true_s.items(), key=lambda kv: int(kv[0]))},
+        'mode_shown_s': {m: round(x, 1) for m, x in sorted(shown_s.items(), key=lambda kv: int(kv[0]))},
+    })
+    return out
+
+
+def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facing=None):
     """Metrics over the frames in [t0, t1], or only inside spans [(t_from, t_to)] when given."""
     def inside(t):
         return t0 <= t <= t1 and (spans is None or any(a <= t < b for a, b in spans))
@@ -454,7 +656,7 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None):
         if j >= 0 and H[j][6] & FLAG_RELOBJ:
             rel_s += (b['t'] - a['t']) / 1000
     sends_rel = sum(1 for s in sends if s[6] & FLAG_RELOBJ)
-    return lift_metrics(F, hbs, lift, sends, inside) | {
+    return lift_metrics(F, hbs, lift, sends, inside) | facing_metrics(fr, keep, Rw, facing, inside, rows) | {
         'seconds': round(dur, 1), 'frames': len(F),
         'sender_travelled': round(travelled, 1),
         'warning': 'sender barely moved: this run proves nothing' if travelled < dur else None,
@@ -486,6 +688,10 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     _, R, H, _, _ = load(receiver)
     # the item-3b columns: the sender's lift track (L rows) and the receiver's (R rows); older telemetry has neither
     lift = LiftTrack(load_lift(sender)) if R and R[0]['relobj'] is not None else None
+    # the item-6 columns: the sender's heading and mode (L rows), the avatar's (R rows)
+    facing = FacingTrack(load_facing(sender)) if R and R[0]['pmode'] is not None else None
+    if facing is not None and not (facing.h or facing.m):
+        facing = None
     if not L or not R:
         return {'error': f'no data: {len(L)} L lines, {len(R)} R lines'}
     Lt = [x[0] for x in L]
@@ -515,12 +721,13 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
                     'the avatar may sink, float or sit beside its path, and path_dev hides it')
 
     lag_med = statistics.median([f['lag_ms'] for f in frame_metrics(L, Lt, rows[::5], off) if f['lag_ms'] is not None] or [0.0])
-    fr = frame_metrics(L, Lt, rows, off, lag_med, zoff, lift)
+    facing_lag = fit_facing_lag(facing, rows, lag_med) if facing is not None else None
+    fr = frame_metrics(L, Lt, rows, off, lag_med, zoff, lift, facing, facing_lag)
     spans = mark_spans(M, t1)
     wanted = None
     if windows:
         wanted = [(a, b) for lab, a, b in spans if lab in windows]
-    out = summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, wanted, lift)
+    out = summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, wanted, lift, facing)
     if windows and not wanted:
         out = {'error': f'no marks {sorted(windows)} in the sender telemetry'}
     out.update({
@@ -529,11 +736,13 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
         'ghost_scores': {str(o): n for o, n in scores.items()} if len(scores) > 1 else None,
         'window': sorted(windows) if windows else None,
     })
+    if facing is not None:
+        out['facing_lag_ms'] = facing_lag
     out['warnings'] = [w for w in (out.get('warning'), off_warn) if w]
     labels = sorted({lab for lab, _, _ in spans})
     if labels:
         out['windows'] = {lab: summarize(fr, L, Lt, rows, H, S, pairs, t0, t1,
-                                         [(a, b) for l2, a, b in spans if l2 == lab], lift) for lab in labels}
+                                         [(a, b) for l2, a, b in spans if l2 == lab], lift, facing) for lab in labels}
     return out
 
 

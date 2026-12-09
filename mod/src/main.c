@@ -46,6 +46,7 @@ FILE *g_tel;
 static LARGE_INTEGER g_qpf;
 static int g_local_player;          /* obj id of our player (from the local ghost table) */
 static int g_local_relobj;          /* telemetry: the moving terrain under our player at the last send decision */
+static int g_local_mode = -1;        /* telemetry: the heartbeat mode (hb+0x20) of our player at the last send decision */
 static unsigned g_frames;
 int qa_local_player(void) { return g_local_player; }
 
@@ -258,9 +259,10 @@ static void __cdecl hk_ghost_frame(int dt_ms)
     bot_tick();
     if (g_tel && g_local_player) {
         float *p = model_pos(g_local_player), lp[3];
+        int16_t *fac = obj_facing(g_local_player);   /* facing[2] = heading, what the heartbeat sends (0x5552bb) */
         relobj_pos(g_local_relobj, lp);
-        if (p) fprintf(g_tel, "L,%.3f,%u,%d,%.3f,%.3f,%.3f,%d,%.3f,%.3f,%.3f\n", now_ms(), sim_ms(), g_local_player,
-                       p[0], p[1], p[2], g_local_relobj, lp[0], lp[1], lp[2]);
+        if (p) fprintf(g_tel, "L,%.3f,%u,%d,%.3f,%.3f,%.3f,%d,%.3f,%.3f,%.3f,%d,%d\n", now_ms(), sim_ms(), g_local_player,
+                       p[0], p[1], p[2], g_local_relobj, lp[0], lp[1], lp[2], fac ? (uint16_t)fac[2] : -1, g_local_mode);
     }
     if (g_tel && (g_frames % 120) == 0) fflush(g_tel);
 }
@@ -272,7 +274,10 @@ static int __cdecl hk_send_decide(uint8_t *lg, uint8_t *hb)
     int obj = FLD(lg, LG_OBJ, int);
     if (g_local_player != obj) { g_local_player = obj; logf_("local player obj %d", obj); }
     /* the stock decide writes hb+0x22 (0 or the moving terrain under the player) unless the player has no model */
-    if (g_tel && model_pos(obj)) g_local_relobj = FLD(hb, HB_RELOBJ, int);
+    if (g_tel && model_pos(obj)) {
+        g_local_relobj = FLD(hb, HB_RELOBJ, int);
+        g_local_mode = FLD(hb, HB_MODE, uint8_t);
+    }
     if (!r && ghost_send_force) r = ghost_send_force(lg, hb);
     return r;
 }
@@ -321,10 +326,12 @@ static void tel_steer(uint8_t *rg, uint32_t flags, double t, const float before[
 {
     int obj = FLD(rg, RG_OBJ, int), rel = FLD(rg, RG_RELOBJ, int);
     float *mp = model_pos(obj), rp[3];
+    int16_t *fac = obj_facing(obj);   /* the avatar's heading as drawn: the steer turns it toward pred's (0x553c30) */
     relobj_pos(rel, rp);
-    fprintf(g_tel, "R,%.3f,%u,%d,%08x,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%.1f,%d,%d,%.3f,%.3f,%.3f\n", t,
-            sim_ms(), obj, flags, before[0], before[1], before[2], mp ? mp[0] : 0, mp ? mp[1] : 0, mp ? mp[2] : 0,
-            target[0], target[1], target[2], si->fixed, si->mode, si->delay_ms, si->fallback, rel, rp[0], rp[1], rp[2]);
+    fprintf(g_tel, "R,%.3f,%u,%d,%08x,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%.1f,%d,%d,%.3f,%.3f,%.3f,%d,%u,%u\n",
+            t, sim_ms(), obj, flags, before[0], before[1], before[2], mp ? mp[0] : 0, mp ? mp[1] : 0, mp ? mp[2] : 0,
+            target[0], target[1], target[2], si->fixed, si->mode, si->delay_ms, si->fallback, rel, rp[0], rp[1], rp[2],
+            fac ? (uint16_t)fac[2] : -1, FLD(rg, RG_PRED + HB_HEADING, uint16_t), FLD(rg, RG_PRED + HB_MODE, uint8_t));
 }
 
 /* Telemetry without hooking the steer function: walk the remote ghost table around the stock ghost frame.

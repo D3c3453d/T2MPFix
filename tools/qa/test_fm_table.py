@@ -68,6 +68,31 @@ class Table(unittest.TestCase):
         self.assertEqual([r[col['S/s while the lift moves (s)']] for r in old], ['– (0.2)', '– (–)'])
         self.assertEqual(len(t[0]), len(fm_table.LIFT_COLS))
 
+    def test_facing_rows(self):
+        fw = dict(WIN, facing_err_p95=1.25, facing_err_max=12.0, facing_rest_err_p95=None, facing_rest_err_max=None,
+                  facing_aim_err_p95=0.0, facing_aim_err_max=3.5, mode_frames=300, mode_mismatch_frames=12,
+                  mode_mismatch_max_ms=180, mode_mismatch_pairs={'1->0': 12, '6->0': 2},
+                  mode_true_s={'0': 3.0, '1': 1.25}, mode_shown_s={'0': 5.0}, mode_changes=4, mode_missed=2,
+                  mode_missed_by={'1': 1, '6': 1}, mode_lag_ms_p50=16.0, mode_lag_ms_max=48.0)
+        runs = [('stock', {'facing_lag_ms': 25, 'windows': {'tm_C_3': fw, 'tm_D_3': WIN}},
+                 [target('D', 3, 'walk'), target('C', 3, 'crouch walk')]),
+                ('fixed', {'facing_lag_ms': 125, 'windows': {'tm_C_3': dict(fw, mode_mismatch_pairs={},
+                                                                             mode_shown_s={}, mode_missed=0,
+                                                                             mode_missed_by={}, mode_lag_ms_p50=None,
+                                                                             mode_lag_ms_max=None)}},
+                 [target('C', 3, 'crouch walk')])]
+        t = fm_table.facing_rows(runs)
+        self.assertEqual([(r[0], r[2]) for r in t], [('C', 'fixed'), ('C', 'stock')])   # no row without the values
+        col = {c: i for i, c in enumerate(fm_table.FACING_COLS)}
+        self.assertEqual({c: t[1][col[c]] for c in fm_table.FACING_COLS[3:]},
+                         {'facing lag ms': '25', 'facing p95/max°': '1.2/12.0', 'at rest p95/max°': '–/–',
+                          'aim p95/max°': '0.0/3.5', 'mode frames': '300', 'mismatch (max ms)': '12 (180)',
+                          'true->shown frames': '1->0:12 6->0:2', 'changes': '4', 'missed (by mode)': '2 (1:1 6:1)',
+                          'mode lag ms p50/max': '16/48', 'sender s per mode': '0:3.0 1:1.2',
+                          'avatar s per mode': '0:5.0'})
+        self.assertEqual((t[0][col['facing lag ms']], t[0][col['true->shown frames']], t[0][col['avatar s per mode']],
+                          t[0][col['missed (by mode)']], t[0][col['mode lag ms p50/max']]), ('125', '–', '–', '0 (–)', '–/–'))
+
     def test_unmarked_run_and_markdown(self):
         t = fm_table.rows([('stock', {'windows': {}}, [target('D', 0, 'a|b', mark=False)])])
         self.assertIn('without --marks', t[0][-1])
@@ -108,6 +133,14 @@ class Table(unittest.TestCase):
         lift = self.run_dir({'windows': {'tm_W_2': dict(WIN, lift_frames=5, lift_objs=[9])}, 'warnings': []})
         self.assertEqual(fm_table.main([lift, '--md', md]), 0)
         self.assertIn('| W | run off | fixed | 5 | 9 |', open(md).read())
+        self.assertNotIn('Heading and mode', open(md).read())                    # no item-6 values, no heading table
+        fac = self.run_dir({'facing_lag_ms': 50, 'warnings': [], 'windows': {'tm_W_2': dict(
+            WIN, mode_frames=7, mode_mismatch_frames=0, mode_mismatch_max_ms=0, mode_mismatch_pairs={},
+            mode_true_s={'2': 1.0}, mode_shown_s={'2': 1.0}, mode_changes=1, mode_missed=0, mode_missed_by={},
+            mode_lag_ms_p50=20.0, mode_lag_ms_max=20.0)}})
+        self.assertEqual(fm_table.main([fac, '--md', md]), 0)
+        self.assertIn('Heading and mode', open(md).read())
+        self.assertIn('| W | run off | fixed | 50 | –/– | –/– | –/– | 7 | 0 (0) | – | 1 | 0 (–) | 20/20 | 2:1.0 | 2:1.0 |', open(md).read())
         sink = self.run_dir({'windows': {'tm_W_2': WIN}, 'warnings': ['offset [0, 0, 4.2] is not ...']})
         self.assertEqual(fm_table.main([sink, '--md', md]), 0)
         self.assertIn('offset [0, 0, 4.2]', open(md).read())                    # run-level warnings are shown
