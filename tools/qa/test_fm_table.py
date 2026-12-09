@@ -40,6 +40,25 @@ class Table(unittest.TestCase):
         self.assertEqual(pt_stock[col['local']], 'FAIL')
         self.assertEqual(len(pt_stock), len(fm_table.COLS))
 
+    def test_lift_rows(self):
+        lw = dict(WIN, lift_frames=1200, lift_objs=[77], lift_desync_p50=1.234, lift_desync_max=4.5, lift_shift_ms=-850,
+                  lift_shift_err=0.07, path_dev_rel_p95=0.11, path_dev_rel_max=0.22, target_dev_rel_p95=0.33,
+                  target_dev_rel_max=0.44, aim_err_rel_p95=0.55, aim_err_rel_max=0.66, hb_rel_vz_max=6.5)
+        runs = [('stock', {'windows': {'tm_E_1': lw, 'tm_D_3': WIN, 'tm_D_4': dict(WIN, lift_frames=0, lift_objs=[])}},
+                 [target('D', 3, 'door'), target('D', 4, 'door 2'), target('E', 1, 'ride E1')]),
+                ('fixed', {'windows': {'tm_E_1': dict(lw, lift_shift_ms=None, lift_desync_p50=None)}},
+                 [target('E', 1, 'ride E1')])]
+        t = fm_table.lift_rows(runs)
+        self.assertEqual([(r[0], r[2]) for r in t], [('E', 'fixed'), ('E', 'stock')])   # no row without lift frames
+        col = {c: i for i, c in enumerate(fm_table.LIFT_COLS)}
+        want = {'lift frames': '1200', 'lift': '77', 'desync p50/max': '1.23/4.50', 'shift ms (err)': '-850 (0.07)',
+                'path_dev p95/max': '0.51/1.75', 'path_dev_rel p95/max': '0.11/0.22',
+                'target_dev_rel p95/max': '0.33/0.44',
+                'aim_err_rel p95/max': '0.55/0.66', 'hb |vz| max': '6.50'}
+        self.assertEqual({c: t[1][col[c]] for c in want}, want)
+        self.assertEqual((t[0][col['shift ms (err)']], t[0][col['desync p50/max']]), ('–', '–/4.50'))
+        self.assertEqual(len(t[0]), len(fm_table.LIFT_COLS))
+
     def test_unmarked_run_and_markdown(self):
         t = fm_table.rows([('stock', {'windows': {}}, [target('D', 0, 'a|b', mark=False)])])
         self.assertIn('without --marks', t[0][-1])
@@ -76,6 +95,10 @@ class Table(unittest.TestCase):
         text = open(md).read()
         self.assertIn('ghost 51 by heartbeat seq', text)
         self.assertEqual(text.count('| W | run off | fixed |'), 1)               # --md's file is not a run folder
+        self.assertNotIn('Lifts', text)                                           # no lift frames, no lift table
+        lift = self.run_dir({'windows': {'tm_W_2': dict(WIN, lift_frames=5, lift_objs=[9])}, 'warnings': []})
+        self.assertEqual(fm_table.main([lift, '--md', md]), 0)
+        self.assertIn('| W | run off | fixed | 5 | 9 |', open(md).read())
         sink = self.run_dir({'windows': {'tm_W_2': WIN}, 'warnings': ['offset [0, 0, 4.2] is not ...']})
         self.assertEqual(fm_table.main([sink, '--md', md]), 0)
         self.assertIn('offset [0, 0, 4.2]', open(md).read())                    # run-level warnings are shown

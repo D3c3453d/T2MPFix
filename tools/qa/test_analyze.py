@@ -249,5 +249,145 @@ Lq = [(t, 2.1 * min(t, 3000) / 1000, 0.0, 5.0) for t in range(0, 8000, 16)]
 Lqt = [x[0] for x in Lq]
 check(not still(Lq, Lqt, 1000, 1020) and not still(Lq, Lqt, 1000, 1200) and still(Lq, Lqt, 3100, 4100)
       and not still(Lq, Lqt, 2950, 4100), "still(): 20 ms of a slow walk, a walk, a stop, a walk into a stop")
+# r. lifts (refine item 3b): L rows carry the sender's relobj and its position, R rows the receiver's. The rider stands
+# at (1, 0, 3) on lift 77, which goes up and down 8 units every 4 s; on the receiver the same lift runs 1000 ms behind.
+def lift_z(t):     # triangle 10..18, period 4 s
+    u = (t % 4000) / 2000.0
+    return 10 + 8 * (u if u < 1 else 2 - u)
+REL = (1.0, 0.0, 3.0)
+def lift_pos(t):
+    return (50.0, 0.0, lift_z(t))
+def L_lift(t0=0, t1=8000, on=lambda t: True):
+    out = []
+    for t in range(t0, t1, 16):
+        lp = lift_pos(t)
+        if on(t):
+            w = tuple(lp[k] + REL[k] for k in range(3))
+            out.append(f"L,{t:.3f},0,1,{w[0]:.3f},{w[1]:.3f},{w[2]:.3f},77,{lp[0]:.3f},{lp[1]:.3f},{lp[2]:.3f}")
+        else:
+            out.append(f"L,{t:.3f},0,1,40.000,0.000,5.000,0,0.000,0.000,0.000")
+    return out
+def R_lift(shift=1000, push=(0, 0, 0), aim=(0, 0, 0), obj=77):
+    """The receiver's lift = the sender's `shift` ms earlier; the target (relative) is REL + AvatarZOffset + aim, the
+    avatar sits at the receiver's lift + target + push."""
+    out = []
+    for t in range(0, 8000, 16):
+        lp = lift_pos(t - shift)
+        tg = (REL[0] + aim[0], REL[1] + aim[1], REL[2] + ZOFF + aim[2])
+        a = tuple(lp[k] + tg[k] + push[k] for k in range(3))
+        out.append(f"R,{t:.3f},0,2,00000003,{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},"
+                   f"{tg[0]:.3f},{tg[1]:.3f},{tg[2]:.3f},0,-1,0.0,0,{obj},{lp[0]:.3f},{lp[1]:.3f},{lp[2]:.3f}")
+    return out
+ls = write(L_lift())
+d1 = analyze(ls, write(R_lift()))
+check(d1['lift_frames'] > 300 and d1['lift_objs'] == [77] and d1['lift_objs_sender'] == [77], f"lift frames: {d1}")
+check(near(d1['lift_shift_ms'], 1000, 25) and d1['lift_shift_err'] < 0.1, f"lift shift: {d1['lift_shift_ms']} {d1['lift_shift_err']}")
+check(near(d1['lift_desync_max'], 4.0, 0.2) and d1['lift_desync_p50'] > 3.5, f"lift desync 1 s of 4 u/s: {d1}")
+check(d1['path_dev_rel_max'] < 0.05 and d1['target_dev_rel_max'] < 0.05 and d1['aim_err_rel_max'] < 0.05,
+      f"a right avatar on an out-of-phase lift has relative error: {d1}")
+check(d1['lag_err_max'] > 3.5, f"the world metrics should see the desync: {d1['lag_err_max']}")
+# the receiver's lift on time: no desync, shift 0
+d0 = analyze(ls, write(R_lift(shift=0)))
+check(d0['lift_desync_max'] < 0.05 and d0['lift_shift_ms'] == 0, f"in-phase lift: {d0['lift_desync_max']} {d0['lift_shift_ms']}")
+# the avatar pushed 3 up off its (right) target: aim error, not a wrong target, not desync
+dp = analyze(ls, write(R_lift(shift=0, push=(0, 0, 3))))
+check(near(dp['aim_err_rel_p50'], 3, 0.05) and near(dp['path_dev_rel_p50'], 3, 0.05) and dp['target_dev_rel_max'] < 0.05
+      and dp['lift_desync_max'] < 0.05, f"pushed avatar: {dp}")
+# a target 2 too high that the avatar follows: wrong target, no aim error
+dt = analyze(ls, write(R_lift(shift=0, aim=(0, 0, 2))))
+check(near(dt['target_dev_rel_p50'], 2, 0.05) and near(dt['path_dev_rel_p50'], 2, 0.05) and dt['aim_err_rel_max'] < 0.05,
+      f"wrong target: {dt}")
+# another object id on the receiver: no sender lift to compare with, the relative metrics have no frames
+dx = analyze(ls, write(R_lift(obj=78)))
+check(dx['lift_desync_frames'] == 0 and dx['path_dev_rel_frames'] == 0 and dx['lift_shift_ms'] is None
+      and dx['lift_objs'] == [78], f"unknown relobj compared: {dx}")
+# the sender off the lift (relobj 0) for 2.5-4.5 s: those frames are skipped, not compared with a stale lift
+part = analyze(write(L_lift(on=lambda t: not 2500 <= t < 4500)), write(R_lift(shift=0)))
+check(part['lift_desync_max'] < 0.05 and part['lift_desync_frames'] < part['lift_frames'] - 100,
+      f"frames without the sender on the lift: {part['lift_desync_frames']} of {part['lift_frames']}")
+# the receiver's lift ahead (negative shift), and a lift that waits most of the time (moves 2 s of every 8 s): the shift
+# is fitted on the moving frames, so the rest doesn't pull it to 0 (review of item 3b)
+dn = analyze(ls, write(R_lift(shift=-500)))
+check(near(dn['lift_shift_ms'], -500, 25), f"receiver's lift ahead: {dn['lift_shift_ms']}")
+def lift_pos(t):   # rises 8 in 2 s from t = 1000 (mod 8000), then waits
+    u = min(max(((t % 8000) - 1000) / 2000.0, 0), 1)
+    return (50.0, 0.0, 10 + 8 * u)
+def R_lift_long(shift):
+    out = []
+    for t in range(0, 16000, 16):
+        lp = lift_pos(t - shift)
+        a = (lp[0] + REL[0], lp[1], lp[2] + REL[2] + ZOFF)
+        out.append(f"R,{t:.3f},0,2,00000003,{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},"
+                   f"{REL[0]:.3f},{REL[1]:.3f},{REL[2] + ZOFF:.3f},0,-1,0.0,0,77,{lp[0]:.3f},{lp[1]:.3f},{lp[2]:.3f}")
+    return out
+wl = analyze(write(L_lift(0, 16000)), write(R_lift_long(1000)))
+check(near(wl['lift_shift_ms'], 1000, 25) and wl['lift_desync_max'] > 3.5,
+      f"a lift that mostly waits: shift {wl['lift_shift_ms']}, desync max {wl['lift_desync_max']}")
+def lift_pos(t):   # back to the triangle
+    return (50.0, 0.0, lift_z(t))
+# few comparable frames (the sender on the lift only 300 ms): no shift
+few = analyze(write(L_lift(on=lambda t: 3000 <= t < 3300)), write(R_lift(shift=0)))
+check(few['lift_shift_ms'] is None and few['lift_desync_frames'] < 30, f"shift from a few frames: {few['lift_shift_ms']}")
+# new-format R rows relative to nothing (relobj 0) before 4 s: not lift frames
+def R_half():
+    return [l if float(l.split(',')[1]) >= 4000 else ','.join(l.split(',')[:18] + ['0', '0.000', '0.000', '0.000'])
+            for l in R_lift(shift=0)]
+hf = analyze(ls, write(R_half()))
+check(150 < hf['lift_frames'] < 260 and hf['lift_objs'] == [77], f"relobj-0 frames counted as lift frames: {hf['lift_frames']}")
+# the sender rode two lifts, the receiver's ghost only one
+two = analyze(write(L_lift() + ["L,7990.000,0,1,1.000,0.000,3.000,80,0.000,0.000,0.000"]), write(R_lift(shift=0)))
+check(two['lift_objs_sender'] == [77, 80] and two['lift_objs'] == [77], f"lift objects: {two['lift_objs_sender']}")
+# the rider walks on the lift (x += 2 u/s relative to it): an avatar 300 ms behind on that relative path is on it, one
+# 1 s ahead of it is not (path window [t - 1500, t + 100])
+def walker(dt):
+    out = []
+    for l in L_lift():
+        p = l.split(',')
+        t = float(p[1])
+        out.append(','.join(p[:4] + [f"{float(p[4]) + 0.002 * t:.3f}"] + p[5:]))
+    return out
+def R_walk(lag):
+    out = []
+    for l in R_lift(shift=0):
+        p = l.split(',')
+        t = float(p[1])
+        dx = 0.002 * max(0.0, t - lag)
+        p[5] = p[8] = f"{float(p[8]) + dx:.3f}"
+        p[11] = f"{float(p[11]) + dx:.3f}"
+        out.append(','.join(p))
+    return out
+wb = analyze(write(walker(0)), write(R_walk(300)))
+wa = analyze(write(walker(0)), write(R_walk(-1000)))
+check(wb['path_dev_rel_max'] < 0.05 and wb['target_dev_rel_max'] < 0.05 and wa['path_dev_rel_p50'] > 1.5,
+      f"walking on the lift: behind {wb['path_dev_rel_max']}, ahead {wa['path_dev_rel_p50']}")
+# heartbeat velocity while relative: H rows with 0x400 count, others don't; per window
+Hv = [f"H,{t}.000,0,2,{t // 100},1.000,0.000,4.410,0410,0,77,0.000,0.000,{vz:.3f}" for t, vz in ((3000, 5.0), (5000, -6.5))]
+Hv.append("H,6000.000,0,2,60,1.000,0.000,4.410,0010,0,0,0.000,0.000,9.000")
+Hv.append("H,7000.000,0,2,70,1.000,0.000,4.410,0410,0,77,0.000,8.000,1.000")
+dv = analyze(write(L_lift() + ["M,2000.000,0,mark a", "M,4000.000,0,mark b"]), write(R_lift() + Hv))
+check(dv['hb_rel_vz_max'] == 6.5 and dv['hb_rel_speed_max'] == 8.06, f"heartbeat velocity on relobj: {dv['hb_rel_vz_max']} "
+      f"{dv['hb_rel_speed_max']}")
+check(dv['windows']['a']['hb_rel_vz_max'] == 5.0 and dv['windows']['b']['lift_frames'] > 0, f"lift per window: {dv['windows']}")
+# old telemetry (no relobj columns): no lift keys at all, as before item 3b
+check(not any(k.startswith(('lift_', 'path_dev_rel', 'aim_err')) for k in good), f"lift keys on old telemetry: {list(good)}")
+# load(): S/H rows keep their first eight fields; the new ones parsed after them
+from analyze import load, LiftTrack, load_lift
+_, Rl, Hl, Sl, _ = load(write([Hv[0], "S,10.000,0,1,7,1.000,0.000,3.000,0410,0,77,50.000,0.000,12.000,0.100,0.200,0.300",
+                                R_lift()[0], "S,11.000,0,1,8,1.000,0.000,3.000,0010,0"]))
+check(Sl[0][:8] == (10.0, 7, 1, 1.0, 0.0, 3.0, 0x410, 0) and Sl[0][8:] == (77, (50.0, 0.0, 12.0), (0.1, 0.2, 0.3))
+      and Sl[1][8:] == (None, None, None) and Hl[0][8] == 77 and Hl[0][10] == (0.0, 0.0, 5.0)
+      and Rl[0]['relobj'] == 77 and Rl[0]['relpos'] == lift_pos(-1000), f"load: {Sl} {Hl} {Rl}")
+lt = LiftTrack({77: [(0.0, (0, 0, 0), (0, 0, 0)), (100.0, (0, 0, 10), (0, 0, 0)), (400.0, (0, 0, 40), (0, 0, 0))]})
+check(lt.lift_at(77, 0) == (0, 0, 0) and lt.lift_at(77, 400) == (0, 0, 40) and lt.lift_at(77, 50) == (0, 0, 5) and lt.lift_at(77, 100) == (0, 0, 10) and lt.lift_at(77, 250) is None
+      and lt.lift_at(77, -1) is None and lt.lift_at(77, 401) is None and lt.lift_at(5, 50) is None,
+      "LiftTrack.lift_at: interpolation, a gap > LIFT_GAP, the ends, another object")
+# LiftTrack.path_dev: segments between rows (not only the rows), broken by a gap > LIFT_GAP or a step > TELEPORT
+pt = LiftTrack({77: [(1000.0, (0, 0, 0), (0, 0, 0)), (1100.0, (0, 0, 0), (1, 0, 0)), (1150.0, (0, 0, 0), (11, 0, 0)),
+                     (1500.0, (0, 0, 0), (12, 0, 0)), (1520.0, (0, 0, 0), (12, 2, 0))]})
+check(pt.path_dev(77, 1600, (0.5, 0, 0)) == 0 and near(pt.path_dev(77, 1600, (6, 0, 0)), 5, 1e-9)
+      and near(pt.path_dev(77, 1600, (11.5, 0, 0)), 0.5, 1e-9) and pt.path_dev(77, 1600, (12, 1, 0)) == 0
+      and pt.path_dev(77, 1600, (0.5, 0, 0)) == 0 and pt.path_dev(77, 5000, (0, 0, 0)) is None,
+      "LiftTrack.path_dev: segment, teleport break, gap break, window")
+check(list(load_lift(ls)) == [77] and len(load_lift(write(L_rows(path)))) == 0, "load_lift: old L rows have no lift")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

@@ -40,6 +40,19 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
   relobj       S/H flags 0x400 (position relative to the object the player stands on: lift, platform) and
                0x4 (that object changed). Derived from the disassembly, not yet seen in game. relobj_seconds
                is the receiver's time whose latest heartbeat had 0x400; sends_relobj_per_s the sender's rate then.
+  lift_*       (telemetry since refine item 3b: L rows carry the sender's relobj and its world position, R rows the
+               receiver's) on the receiver's frames whose ghost is relative to an object (R relobj != 0, a lift):
+               lift_desync is |the lift on the receiver - the same lift on the sender at the same moment| (the
+               moving terrain runs out of phase between machines); lift_shift_ms the time shift that best matches
+               the two while the receiver's lift moves (positive: the receiver's lift shows the sender's lift that
+               many ms earlier, it runs behind; a lift at rest dilutes lift_desync_p50, not the shift),
+               lift_shift_err the median distance left after it. path_dev_rel is path_dev in the lift's frame on each
+               machine (avatar - receiver's lift against L - sender's lift; the nominal AvatarZOffset removed,
+               as for rest_err): the avatar's own error, the desync taken out. It splits into target_dev_rel
+               (path_dev of the steering target, R.target, which is relative on a lift: wrong when the heartbeat or
+               the prediction is) and aim_err_rel (|avatar - the receiver's lift - R.target|: the avatar is not where
+               its own steering puts it, e.g. pushed by the receiver's lift). hb_rel_speed_max / hb_rel_vz_max: the largest heartbeat velocity (and its |z|) the
+               receiver got while relative. Frames without the sender's lift at that moment are skipped.
 Teleports: a step of more than TELEPORT (3) units between two of the sender's L rows (a QA place, a teleport trap)
 breaks the true path: path_dev and lag_ms never match the avatar onto the line between its ends.
 Marks: the sender's M rows `mark X` (bots) and `qa cmd mark X` (testmap.py) open a window labelled X that
@@ -59,8 +72,10 @@ FLAG_RELOBJ, FLAG_RELOBJ_CHANGED = 0x400, 0x4
 
 
 def load(path):
-    """L (t, x, y, z), R dicts, H (t, seq, obj, x, y, z, flags, mode), S (t, seq, obj, x, y, z, flags, mode),
-    M (t, text). Older callers use only the leading fields."""
+    """L (t, x, y, z), R dicts, H (t, seq, obj, x, y, z, flags, mode, relobj, None, vel),
+    S (t, seq, obj, x, y, z, flags, mode, relobj, relobj's world position, vel), M (t, text). Telemetry before refine
+    item 3b has no relobj, relobj position or velocity: R relobj/relpos and H/S [8:] are then None. Older callers use
+    only the leading fields."""
     L, R, H, S, M = [], [], [], [], []
     with open(path, newline='') as f:
         for line in f:
@@ -73,15 +88,106 @@ def load(path):
                     R.append(dict(t=float(p[1]), obj=int(p[3]), flags=int(p[4], 16),
                                   before=tuple(map(float, p[5:8])), after=tuple(map(float, p[8:11])),
                                   target=tuple(map(float, p[11:14])), fixed=int(p[14]), mode=int(p[15]),
-                                  fallback=int(p[17]) if len(p) > 17 else 0))
-                elif k in ('H', 'S'):
-                    (H if k == 'H' else S).append((float(p[1]), int(p[4]), int(p[3]), float(p[5]), float(p[6]),
-                                                   float(p[7]), int(p[8], 16), int(p[9])))
+                                  fallback=int(p[17]) if len(p) > 17 else 0,
+                                  relobj=int(p[18]) if len(p) > 21 else None,
+                                  relpos=tuple(map(float, p[19:22])) if len(p) > 21 else None))
+                elif k == 'H':
+                    ext = (int(p[10]), None, tuple(map(float, p[11:14]))) if len(p) > 13 else (None, None, None)
+                    H.append((float(p[1]), int(p[4]), int(p[3]), float(p[5]), float(p[6]), float(p[7]), int(p[8], 16),
+                              int(p[9])) + ext)
+                elif k == 'S':
+                    ext = ((int(p[10]), tuple(map(float, p[11:14])), tuple(map(float, p[14:17]))) if len(p) > 16
+                           else (None, None, None))
+                    S.append((float(p[1]), int(p[4]), int(p[3]), float(p[5]), float(p[6]), float(p[7]), int(p[8], 16),
+                              int(p[9])) + ext)
                 elif k == 'M':
                     M.append((float(p[1]), ','.join(p[3:])))
             except (ValueError, IndexError):
                 pass  # a line cut off when the game was killed
     return L, R, H, S, M
+
+
+def load_lift(path):
+    """The sender's lift track from its L rows (since refine item 3b): {relobj: [(t, relobj's world position,
+    player's position relative to it)]} for the rows where the player stood on moving terrain."""
+    out = {}
+    with open(path, newline='') as f:
+        for line in f:
+            p = line.rstrip('\n').split(',')
+            if p[0] != 'L' or len(p) < 11:
+                continue
+            try:
+                t, pos, rel, rp = float(p[1]), tuple(map(float, p[4:7])), int(p[7]), tuple(map(float, p[8:11]))
+            except ValueError:
+                continue
+            if rel:
+                out.setdefault(rel, []).append((t, rp, tuple(pos[k] - rp[k] for k in range(3))))
+    return out
+
+
+LIFT_GAP = 200         # ms: the sender's lift rows further apart than this don't bracket a moment (it left the lift)
+
+
+class LiftTrack:
+    """The sender's lift position and relative path per relobj (load_lift), looked up by time."""
+    def __init__(self, track):
+        self.rows = {o: sorted(v) for o, v in track.items()}
+        self.ts = {o: [x[0] for x in v] for o, v in self.rows.items()}
+
+    def lift_at(self, obj, t):
+        """The sender's lift `obj` position at time t, or None if the sender wasn't on it then."""
+        ts = self.ts.get(obj)
+        if not ts:
+            return None
+        i = bisect.bisect_left(ts, t)
+        rows = self.rows[obj]
+        if i < len(ts) and ts[i] == t:
+            return rows[i][1]
+        if i == 0 or i >= len(ts) or ts[i] - ts[i - 1] > LIFT_GAP:
+            return None
+        a, b = rows[i - 1], rows[i]
+        u = (t - a[0]) / (b[0] - a[0])
+        return tuple(a[1][k] + (b[1][k] - a[1][k]) * u for k in range(3))
+
+    def path_dev(self, obj, t, shown):
+        """Distance from `shown` (relative to the lift) to the sender's relative path on `obj` in [t - 1500, t + 100],
+        or None if the sender wasn't on it then."""
+        ts = self.ts.get(obj)
+        if not ts:
+            return None
+        rows = self.rows[obj]
+        i0, i1 = bisect.bisect_left(ts, t - 1500), bisect.bisect_right(ts, t + 100)
+        seg = rows[i0:i1]
+        best = None
+        if len(seg) == 1:
+            best = dist(shown, seg[0][2])
+        for a, b in zip(seg, seg[1:]):
+            if b[0] - a[0] > LIFT_GAP or dist(a[2], b[2]) > TELEPORT:
+                d = min(dist(shown, a[2]), dist(shown, b[2]))
+            else:
+                d = seg_dist(shown, a[2], b[2])
+            best = d if best is None else min(best, d)
+        return best
+
+
+LIFT_MOVING = 0.5      # u/s: the receiver's lift counts as moving (the shift is fitted on those frames only: a lift at
+                       # rest matches any shift that keeps it at rest)
+
+
+def lift_shift(frames, lift):
+    """(shift ms, median distance left) that best matches the receiver's lift to the sender's: receiver(t) against
+    sender(t - shift), shift in -3000..3000 ms by 25, on the frames where the receiver's lift moves. Ties go to the
+    smallest |shift| (a cycling lift also matches a period away). None if fewer than 10 frames, or fewer than half of
+    the moving ones, can be compared."""
+    fr = [f for f in frames if f.get('relpos') is not None and f.get('lift_moving')][::3]
+    best = None
+    for sh in range(-3000, 3001, 25):
+        ds = [dist(f['relpos'], q) for f in fr for q in [lift.lift_at(f['relobj'], f['t'] - sh)] if q is not None]
+        if len(ds) >= 10 and len(ds) >= len(fr) // 2:
+            m = statistics.median(ds)
+            if best is None or m < best[1] - 1e-9 or (abs(m - best[1]) <= 1e-9 and abs(sh) < abs(best[0])):
+                best = (sh, m)
+    return best
 
 
 def dist(a, b):
@@ -183,12 +289,14 @@ def still(L, Lt, a, b):
     return dist(truth_at(L, Lt, a), end) <= 0.05
 
 
-def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF):
+def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF, lift=None):
     """Per-frame values. With lag_med None only path_dev, lag_err, lag_ms and jumps are filled. rest_err is
-    measured against the nominal AvatarZOffset (0, 0, zoff), not the fitted offset, which can absorb it."""
+    measured against the nominal AvatarZOffset (0, 0, zoff), not the fitted offset, which can absorb it. With a
+    LiftTrack, frames whose ghost is relative to an object get the lift_* values (docstring)."""
     Rt = [r['t'] for r in rows]
     out = []
     prev = None
+    prev_lift = None   # the previous frame relative to a lift: (t, relobj, its position)
     for i, r in enumerate(rows):
         t = r['t']
         shown = tuple(r['after'][k] - off[k] for k in range(3))
@@ -228,11 +336,49 @@ def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF):
             k0 = bisect.bisect_left(Lt, t - 1000)
             if k0 > 0 and Lt[0] <= t - 1000 and all(dist(L[k][1:], here) <= 0.05 for k in range(k0 - 1, min(len(L), bisect.bisect_right(Lt, t)))):
                 f['rest_err'] = dist((r['after'][0], r['after'][1], r['after'][2] - zoff), here)
+        if lift is not None and r.get('relobj'):
+            obj, rp = r['relobj'], r['relpos']
+            f['relobj'], f['relpos'] = obj, rp
+            if prev_lift and prev_lift[1] == obj and 0 < t - prev_lift[0] <= LIFT_GAP:
+                f['lift_moving'] = dist(rp, prev_lift[2]) / (t - prev_lift[0]) * 1000 >= LIFT_MOVING
+            prev_lift = (t, obj, rp)
+            q = lift.lift_at(obj, t)
+            if q is not None:
+                f['lift_desync'] = dist(rp, q)
+            nominal = (0.0, 0.0, zoff)  # not the fitted offset: on a lift-heavy run it could absorb an overshoot
+            rel = tuple(r['after'][k] - nominal[k] - rp[k] for k in range(3))
+            target = tuple(r['target'][k] - nominal[k] for k in range(3))
+            for key, shown_rel in (('path_dev_rel', rel), ('target_dev_rel', target)):
+                d = lift.path_dev(obj, t, shown_rel)
+                if d is not None:
+                    f[key] = d
+            f['aim_err_rel'] = dist(rel, target)
         out.append(f)
     return out
 
 
-def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None):
+def lift_metrics(F, hbs, lift):
+    """The lift_* metrics (docstring) of the frames F and received heartbeats hbs; {} without the item-3b columns."""
+    if lift is None:
+        return {}
+    LF = [f for f in F if 'relobj' in f]
+    def stats(key, n=3):
+        xs = [f[key] for f in LF if key in f]
+        return {f'{key}_p50': rnd(pct(xs, 0.5), n), f'{key}_p95': rnd(pct(xs, 0.95), n),
+                f'{key}_max': rnd(max(xs, default=float('nan')), n), f'{key}_frames': len(xs)}
+    out = {'lift_frames': len(LF), 'lift_objs': sorted({f['relobj'] for f in LF}),
+           'lift_objs_sender': sorted(lift.rows)}
+    for key in ('lift_desync', 'path_dev_rel', 'target_dev_rel', 'aim_err_rel'):
+        out.update(stats(key))
+    sh = lift_shift(LF, lift)
+    out['lift_shift_ms'], out['lift_shift_err'] = (sh[0], rnd(sh[1])) if sh else (None, None)
+    vel = [h[10] for h in hbs if h[6] & FLAG_RELOBJ and len(h) > 10 and h[10] is not None]
+    out['hb_rel_speed_max'] = rnd(max((math.sqrt(sum(x * x for x in v)) for v in vel), default=float('nan')), 2)
+    out['hb_rel_vz_max'] = rnd(max((abs(v[2]) for v in vel), default=float('nan')), 2)
+    return out
+
+
+def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None):
     """Metrics over the frames in [t0, t1], or only inside spans [(t_from, t_to)] when given."""
     def inside(t):
         return t0 <= t <= t1 and (spans is None or any(a <= t < b for a, b in spans))
@@ -297,7 +443,7 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None):
         if j >= 0 and H[j][6] & FLAG_RELOBJ:
             rel_s += (b['t'] - a['t']) / 1000
     sends_rel = sum(1 for s in sends if s[6] & FLAG_RELOBJ)
-    return {
+    return lift_metrics(F, hbs, lift) | {
         'seconds': round(dur, 1), 'frames': len(F),
         'sender_travelled': round(travelled, 1),
         'warning': 'sender barely moved: this run proves nothing' if travelled < dur else None,
@@ -327,6 +473,8 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None):
 def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     L, _, _, S, M = load(sender)
     _, R, H, _, _ = load(receiver)
+    # the item-3b columns: the sender's lift track (L rows) and the receiver's (R rows); older telemetry has neither
+    lift = LiftTrack(load_lift(sender)) if R and R[0]['relobj'] is not None else None
     if not L or not R:
         return {'error': f'no data: {len(L)} L lines, {len(R)} R lines'}
     Lt = [x[0] for x in L]
@@ -356,12 +504,12 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
                     'the avatar may sink, float or sit beside its path, and path_dev hides it')
 
     lag_med = statistics.median([f['lag_ms'] for f in frame_metrics(L, Lt, rows[::5], off) if f['lag_ms'] is not None] or [0.0])
-    fr = frame_metrics(L, Lt, rows, off, lag_med, zoff)
+    fr = frame_metrics(L, Lt, rows, off, lag_med, zoff, lift)
     spans = mark_spans(M, t1)
     wanted = None
     if windows:
         wanted = [(a, b) for lab, a, b in spans if lab in windows]
-    out = summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, wanted)
+    out = summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, wanted, lift)
     if windows and not wanted:
         out = {'error': f'no marks {sorted(windows)} in the sender telemetry'}
     out.update({
@@ -373,8 +521,8 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     out['warnings'] = [w for w in (out.get('warning'), off_warn) if w]
     labels = sorted({lab for lab, _, _ in spans})
     if labels:
-        out['windows'] = {lab: summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, [(a, b) for l2, a, b in spans if l2 == lab])
-                          for lab in labels}
+        out['windows'] = {lab: summarize(fr, L, Lt, rows, H, S, pairs, t0, t1,
+                                         [(a, b) for l2, a, b in spans if l2 == lab], lift) for lab in labels}
     return out
 
 

@@ -45,6 +45,7 @@ static FILE *g_log;
 FILE *g_tel;
 static LARGE_INTEGER g_qpf;
 static int g_local_player;          /* obj id of our player (from the local ghost table) */
+static int g_local_relobj;          /* telemetry: the moving terrain under our player at the last send decision */
 static unsigned g_frames;
 int qa_local_player(void) { return g_local_player; }
 
@@ -88,12 +89,27 @@ void command_execute(const char *cmd)
     __asm__ volatile("call *%1" : : "a"(buf), "r"(f) : "ecx", "edx", "memory", "cc");
 }
 
-int16_t *obj_facing(int obj)
+static uint8_t *obj_position(int obj)
 {
     uint8_t *tab = *(uint8_t **)VA(A_POSITION_TABLE);
     if (!tab || obj < 0 || (uint32_t)obj >= *(uint32_t *)(tab + 0x20)) return NULL;
-    uint8_t *pos = (*(uint8_t ***)(tab + 0x18))[obj];
+    return (*(uint8_t ***)(tab + 0x18))[obj];
+}
+
+int16_t *obj_facing(int obj)
+{
+    uint8_t *pos = obj_position(obj);
     return pos ? (int16_t *)(pos + 0x10) : NULL;
+}
+
+/* QA telemetry: the world position of the object a ghost's positions are relative to (a lift, a platform), as the
+ * steer adds it (0x553340: position table, translation only); 0, 0, 0 for relobj 0 or an object without a position. */
+static void relobj_pos(int relobj, float out[3])
+{
+    uint8_t *pos = relobj > 0 ? obj_position(relobj) : NULL;
+    out[0] = pos ? ((float *)pos)[0] : 0;
+    out[1] = pos ? ((float *)pos)[1] : 0;
+    out[2] = pos ? ((float *)pos)[2] : 0;
 }
 
 /* Unconditional placement (no "does the body fit" check), used when the engine's warp refuses. */
@@ -240,8 +256,10 @@ static void __cdecl hk_ghost_frame(int dt_ms)
     g_frames++;
     bot_tick();
     if (g_tel && g_local_player) {
-        float *p = model_pos(g_local_player);
-        if (p) fprintf(g_tel, "L,%.3f,%u,%d,%.3f,%.3f,%.3f\n", now_ms(), sim_ms(), g_local_player, p[0], p[1], p[2]);
+        float *p = model_pos(g_local_player), lp[3];
+        relobj_pos(g_local_relobj, lp);
+        if (p) fprintf(g_tel, "L,%.3f,%u,%d,%.3f,%.3f,%.3f,%d,%.3f,%.3f,%.3f\n", now_ms(), sim_ms(), g_local_player,
+                       p[0], p[1], p[2], g_local_relobj, lp[0], lp[1], lp[2]);
     }
     if (g_tel && (g_frames % 120) == 0) fflush(g_tel);
 }
@@ -252,6 +270,8 @@ static int __cdecl hk_send_decide(uint8_t *lg, uint8_t *hb)
     if ((FLD(lg, LG_FLAGS, uint32_t) & GF_TYPE_MASK) != GF_TYPE_PLAYER) return r;
     int obj = FLD(lg, LG_OBJ, int);
     if (g_local_player != obj) { g_local_player = obj; logf_("local player obj %d", obj); }
+    /* the stock decide writes hb+0x22 (0 or the moving terrain under the player) unless the player has no model */
+    if (g_tel && model_pos(obj)) g_local_relobj = FLD(hb, HB_RELOBJ, int);
     if (!r && ghost_send_force) r = ghost_send_force(lg, hb);
     return r;
 }
@@ -260,9 +280,12 @@ static void __cdecl hk_send(uint8_t *lg, uint8_t *hb)
 {
     o_send(lg, hb);
     if (g_tel && (FLD(lg, LG_FLAGS, uint32_t) & GF_TYPE_MASK) == GF_TYPE_PLAYER) {
-        float *p = (float *)(hb + HB_POS);
-        fprintf(g_tel, "S,%.3f,%u,%d,%u,%.3f,%.3f,%.3f,%04x,%u\n", now_ms(), sim_ms(), FLD(lg, LG_OBJ, int),
-                FLD(lg, LG_SEQ, uint16_t), p[0], p[1], p[2], FLD(hb, HB_FLAGS, uint16_t), FLD(hb, HB_MODE, uint8_t));
+        float *p = (float *)(hb + HB_POS), *v = (float *)(hb + HB_VEL), rp[3];
+        int rel = FLD(hb, HB_RELOBJ, int);
+        relobj_pos(rel, rp);
+        fprintf(g_tel, "S,%.3f,%u,%d,%u,%.3f,%.3f,%.3f,%04x,%u,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", now_ms(), sim_ms(),
+                FLD(lg, LG_OBJ, int), FLD(lg, LG_SEQ, uint16_t), p[0], p[1], p[2], FLD(hb, HB_FLAGS, uint16_t),
+                FLD(hb, HB_MODE, uint8_t), rel, rp[0], rp[1], rp[2], v[0], v[1], v[2]);
     }
 }
 
@@ -286,19 +309,21 @@ static int new_heartbeat(int obj, uint16_t seq, uint32_t rms)
 
 static void tel_heartbeat(uint8_t *rg, double t)
 {
-    float *info = (float *)(rg + RG_INFO + HB_POS);
-    fprintf(g_tel, "H,%.3f,%u,%d,%u,%.3f,%.3f,%.3f,%04x,%u\n", t, sim_ms(), FLD(rg, RG_OBJ, int), FLD(rg, RG_SEQ, uint16_t),
-            info[0], info[1], info[2], FLD(rg, RG_INFO + HB_FLAGS, uint16_t), FLD(rg, RG_INFO + HB_MODE, uint8_t));
+    float *info = (float *)(rg + RG_INFO + HB_POS), *v = (float *)(rg + RG_INFO + HB_VEL);
+    fprintf(g_tel, "H,%.3f,%u,%d,%u,%.3f,%.3f,%.3f,%04x,%u,%d,%.3f,%.3f,%.3f\n", t, sim_ms(), FLD(rg, RG_OBJ, int),
+            FLD(rg, RG_SEQ, uint16_t), info[0], info[1], info[2], FLD(rg, RG_INFO + HB_FLAGS, uint16_t),
+            FLD(rg, RG_INFO + HB_MODE, uint8_t), FLD(rg, RG_INFO_RELOBJ, int), v[0], v[1], v[2]);
 }
 
 static void tel_steer(uint8_t *rg, uint32_t flags, double t, const float before[3], const float target[3],
                       const steer_info_t *si)
 {
-    int obj = FLD(rg, RG_OBJ, int);
-    float *mp = model_pos(obj);
-    fprintf(g_tel, "R,%.3f,%u,%d,%08x,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%.1f,%d\n", t, sim_ms(), obj,
-            flags, before[0], before[1], before[2], mp ? mp[0] : 0, mp ? mp[1] : 0, mp ? mp[2] : 0, target[0],
-            target[1], target[2], si->fixed, si->mode, si->delay_ms, si->fallback);
+    int obj = FLD(rg, RG_OBJ, int), rel = FLD(rg, RG_RELOBJ, int);
+    float *mp = model_pos(obj), rp[3];
+    relobj_pos(rel, rp);
+    fprintf(g_tel, "R,%.3f,%u,%d,%08x,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%.1f,%d,%d,%.3f,%.3f,%.3f\n", t,
+            sim_ms(), obj, flags, before[0], before[1], before[2], mp ? mp[0] : 0, mp ? mp[1] : 0, mp ? mp[2] : 0,
+            target[0], target[1], target[2], si->fixed, si->mode, si->delay_ms, si->fallback, rel, rp[0], rp[1], rp[2]);
 }
 
 /* Telemetry without hooking the steer function: walk the remote ghost table around the stock ghost frame.

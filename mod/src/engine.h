@@ -71,6 +71,8 @@ extern uintptr_t g_base;
 #define HB_FLAGS             0x1e      /* ushort */
 #define HB_MODE              0x20      /* uchar */
 #define HB_SIZE              0x22
+#define HB_RELOBJ            0x22      /* int after the block in the send buffer (0x2c bytes): the moving terrain the
+                                          sender stands on, 0 = world; the position is then relative to it (0x5532a0) */
 
 /* Local ghost (one per object this machine owns and sends) */
 #define LG_OBJ               0x00
@@ -83,6 +85,7 @@ extern uintptr_t g_base;
 #define RG_OBJ               0x00
 #define RG_FLAGS             0x08      /* (flags & 3) == 3: player; 0x200000: force warp this frame */
 #define RG_INFO              0x0c      /* Heartbeat block: last received */
+#define RG_INFO_RELOBJ       0x2e      /* int: relobj of the info block (state block = heartbeat + relobj + recv ms) */
 #define RG_RECV_MS           0x32      /* sim time last heartbeat applied */
 #define RG_PRED              0x36      /* Heartbeat block: dead-reckoned prediction */
 #define RG_RELOBJ            0x58      /* int: positions relative to this object (0 = world) */

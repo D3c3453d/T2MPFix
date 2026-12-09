@@ -8,13 +8,19 @@ per target and mode (the host lane's mode), targets in run order (falls last), m
 a window gives its reason in the last column. Above the table, one line per run: the ghost choice and the run-level
 warnings (an offset outside the AvatarZOffset band: a sink or float that path_dev hides). Column meanings: analyze.py's
 docstring. "moved" is the sender's travel in the window: under 1 unit per second the window can't show the avatar
-following anything (analyze.py's `warning`). Exit 1 if no target of a run has a measured window, or a run folder lacks
+following anything (analyze.py's `warning`). Below it, a lift table (refine item 3b telemetry) for the windows where
+the receiver's ghost was relative to a lift: the lift desync and its time shift, path_dev in world and in the lift's
+frame, and that relative error split into a wrong steering target and an avatar off its target. Exit 1 if no target of a run has a measured window, or a run folder lacks
 a file.
 """
 import json, os, sys
 
 COLS = ['zone', 'target', 'mode', 'local', 's', 'moved', 'path_dev p95/max', '>1 off', 'jumps', 'freeze max (≥200)',
         'lag_ms p95', 'rest p95/max', 'S/s', 'H/s', 'relobj s', 'S/s on relobj', 'fixed', 'note']
+
+
+LIFT_COLS = ['zone', 'target', 'mode', 'lift frames', 'lift', 'desync p50/max', 'shift ms (err)', 'path_dev p95/max',
+             'path_dev_rel p95/max', 'target_dev_rel p95/max', 'aim_err_rel p95/max', 'hb |vz| max']
 
 
 def fnum(x, n=2):
@@ -52,8 +58,32 @@ def rows(runs):
     return [cells for _, cells in sorted(out, key=lambda mc: (order[mc[0]], mc[1][2]))]
 
 
-def markdown(table):
-    lines = ['| ' + ' | '.join(COLS) + ' |', '|' + '---|' * len(COLS)]
+def lift_rows(runs):
+    """runs: [(mode, summary, targets)] -> a LIFT_COLS row per window with lift frames, sorted like rows()."""
+    out = []
+    for mode, summ, targets in runs:
+        wins = summ.get('windows') or {}
+        for t in targets:
+            w = wins.get(t.get('mark')) or {}
+            if not w.get('lift_frames'):
+                continue
+            def pm(key):
+                return f"{fnum(w.get(key + '_p95'))}/{fnum(w.get(key + '_max'))}"
+            sh = w.get('lift_shift_ms')
+            objs = ','.join(map(str, w['lift_objs']))
+            out.append((t['mark'], [t['zone'], t['label'], mode, fnum(w['lift_frames']), objs,
+                                    f"{fnum(w.get('lift_desync_p50'))}/{fnum(w.get('lift_desync_max'))}",
+                                    '–' if sh is None else f"{sh} ({fnum(w.get('lift_shift_err'))})",
+                                    f"{fnum(w['path_dev_p95'])}/{fnum(w['path_dev_max'])}", pm('path_dev_rel'),
+                                    pm('target_dev_rel'), pm('aim_err_rel'), fnum(w.get('hb_rel_vz_max'))]))
+    order = {}
+    for mark, _ in out:
+        order.setdefault(mark, len(order))
+    return [cells for _, cells in sorted(out, key=lambda mc: (order[mc[0]], mc[1][2]))]
+
+
+def markdown(table, cols=COLS):
+    lines = ['| ' + ' | '.join(cols) + ' |', '|' + '---|' * len(cols)]
     lines += ['| ' + ' | '.join(c.replace('|', '/') for c in r) + ' |' for r in table]
     return '\n'.join(lines)
 
@@ -100,6 +130,10 @@ def main(args):
             head[-1] += ' — FAIL: no target has a measured window'
             status = 1
     text = '\n'.join(head) + '\n\n' + markdown(rows(runs))
+    lifts = lift_rows(runs)
+    if lifts:
+        text += '\n\nLifts (frames whose ghost is relative to a moving object):\n\n' + \
+            markdown(lifts, LIFT_COLS)
     print(text)
     if md:
         with open(md, 'w') as f:
