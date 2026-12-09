@@ -89,7 +89,8 @@ def judge(p, rows, log_before, log_after, damage_fix=None, after=None):
         return last[3] < p['surface_z'], f'{where}; z {last[3]:.2f} (water surface {p["surface_z"]})'
     if e == 'ride':
         # judged from landing (the place may drop the player onto the platform) until the player first drops below
-        # retry_min_z (off the platform: placed near its edge, a rider can slide off where the path reverses)
+        # retry_min_z (off the platform). The z check matters: a platform also shoves a player standing on the floor
+        # along (Observed), which moves them without a ride
         on = []
         for r in rows:
             if r[0] - t0 < RIDE_LAND_MS:
