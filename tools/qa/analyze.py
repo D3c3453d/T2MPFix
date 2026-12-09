@@ -24,6 +24,10 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                bursts and stutter show here.
   rest_err     distance avatar - truth on frames where the true player has not moved (> 0.05) for 1 s,
                with only the AvatarZOffset removed (the fitted offset could absorb a wrong resting place).
+               Per stop (a run of consecutive rest frames): rest_stops counts them, rest_stops_off those whose
+               median rest_err exceeds REST_OFF (the avatar rests in the wrong place, e.g. after a lost "stopped"
+               heartbeat: one bad stop is a few hundred rest frames, so p95 alone hides how often it happens),
+               rest_stop_err_max the worst stop's median.
   offset       median displayed - true (the engine's AvatarZOffset between the physics origin and the
                avatar model), removed before measuring. offset_warning is set when it leaves the band
                measured from stored runs: |xy| <= 0.4 and z within 0.15 of the AvatarZOffset (1.41, or the
@@ -61,7 +65,9 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                sender's on the frames where the avatar turns (>= TURNING; the run's lag_ms median if it turns too
                little); facing_err the avatar's heading against the sender's at t - facing_lag_ms; facing_rest_err
                against the sender's heading now, on frames where the sender has neither moved (> 0.05) nor turned
-               (> REST_DEG) for 1 s (a lost "stopped" heartbeat shows here); facing_aim_err the avatar against its own
+               (> REST_DEG) for 1 s (a lost "stopped" heartbeat shows here; per stop as for rest_err:
+               facing_rest_stops, facing_rest_stops_off over FACING_REST_OFF, facing_rest_stop_err_max);
+               facing_aim_err the avatar against its own
                steering target. The steer does not set the drawn heading: 0x553c30 turns it toward the target at
                8/s of the difference, 22.5..270 deg/s (Derived), a ~125 ms lag that facing_aim_err and part of
                facing_lag_ms measure.
@@ -93,6 +99,10 @@ FLAG_RELOBJ, FLAG_RELOBJ_CHANGED = 0x400, 0x4
 TURNING = 50.0         # deg/s over 100 ms: the sender turns (the facing lag is fitted on those frames)
 MODE_SHOWN_MS = 1500  # ms: a mode change of the sender not shown on the avatar by then counts as missed
 REST_DEG = 0.5         # deg: the sender's heading counts as unchanged (a resting heading does not change at all)
+REST_OFF = 0.1         # units: a stop whose median rest_err is above this rests in the wrong place (stored runs with
+                       # all fixes: good stops <= 0.07; a lost final "stopped" heartbeat 0.01-0.14 (the player slows
+                       # down over ~150 ms and each slower step is sent), the last two lost 0.24, refine item 7)
+FACING_REST_OFF = 2.0  # deg: the same for the heading at rest (worst stop in the stored runs 0.23: not visible)
 
 
 def load(path):
@@ -530,6 +540,20 @@ def lift_metrics(F, hbs, lift, sends=(), inside=lambda t: True):
     return out
 
 
+def stop_medians(fr, keep, key):
+    """The median of `key` over each run of consecutive kept frames that have it (a stop, for rest_err and
+    facing_rest_err), in order."""
+    out, cur = [], []
+    for f, k in zip(fr, keep):
+        if k and key in f:
+            cur.append(f[key])
+        elif cur:
+            out.append(statistics.median(cur)); cur = []
+    if cur:
+        out.append(statistics.median(cur))
+    return out
+
+
 def facing_metrics(fr, keep, rows, facing, inside, all_rows):
     """The facing_* and mode_* metrics (docstring) of the frames fr where keep is true; {} without the item-6
     columns."""
@@ -543,6 +567,9 @@ def facing_metrics(fr, keep, rows, facing, inside, all_rows):
     out = {}
     for key in ('facing_err', 'facing_rest_err', 'facing_aim_err'):
         out.update(stats(key))
+    stops = stop_medians(fr, keep, 'facing_rest_err')
+    out |= {'facing_rest_stops': len(stops), 'facing_rest_stops_off': sum(x > FACING_REST_OFF for x in stops),
+            'facing_rest_stop_err_max': rnd(max(stops, default=float('nan')), 1)}
     # mode mismatch runs: consecutive kept frames, broken by a frame outside the window (like the freeze runs)
     runs, cur, pairs_m = [], 0.0, {}
     for f, k in zip(fr, keep):
@@ -615,6 +642,7 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facin
     steps = [f['step'] for f in F if 'step' in f and f['step'] > 0]
     sp = [f['speed_err'] for f in F if 'speed_err' in f]
     rest = [f['rest_err'] for f in F if 'rest_err' in f]
+    stops = stop_medians(fr, keep, 'rest_err')
     Lw = [x for x in L if inside(x[0])]
     travelled = sum(dist(a[1:], b[1:]) for a, b in zip(Lw, Lw[1:]) if spans is None or b[0] - a[0] < 200)
     sends = [s for s in S if inside(s[0])]
@@ -671,6 +699,8 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facin
         'speed_err_p50': rnd(pct(sp, 0.5), 2), 'speed_err_p95': rnd(pct(sp, 0.95), 2),
         'rest_frames': len(rest), 'rest_err_p50': rnd(pct(rest, 0.5)), 'rest_err_p95': rnd(pct(rest, 0.95)),
         'rest_err_max': rnd(max(rest, default=float('nan'))),
+        'rest_stops': len(stops), 'rest_stops_off': sum(x > REST_OFF for x in stops),
+        'rest_stop_err_max': rnd(max(stops, default=float('nan'))),
         'sends_per_s': round(len(sends) / dur, 1) if dur else 0, 'heartbeats_per_s': round(len(hbs) / dur, 1) if dur else 0,
         'hb_seen_ratio': rnd(sum((s[0], s[1]) in seen for s in early) / len(early), 3) if early and pairs else None,
         'hb_delay_ms_p50': rnd(pct(delays, 0.5), 1), 'hb_delay_ms_p95': rnd(pct(delays, 0.95), 1),

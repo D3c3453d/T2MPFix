@@ -45,7 +45,7 @@ the way), and only snaps it into place when it is 12 units off. The fix has two 
 
 | Key | Default | Half | What it does |
 |---|---|---|---|
-| `send_fix` | 1 | sending (`fix_send.c`) | While you move or turn, or ride a moving lift or platform, send your position every 50 ms (measured ~16/s, ~18/s on a moving lift; stock: about 1.3/s, 0.1–0.3/s on a lift) |
+| `send_fix` | 1 | sending (`fix_send.c`) | While you move or turn, or ride a moving lift or platform, send your position every 50 ms (measured ~16/s, ~18/s on a moving lift; stock: about 1.3/s, 0.1–0.3/s on a lift); after you stop, send where you stand 4 more times, 0.3 s apart, so a lost packet doesn't leave you shown in the wrong place |
 | `recv_fix` | 1 | receiving (`fix_recv.c`) | Buffer the received positions and place each player on their interpolated real path, about 0.1 s behind, with the engine's own teleport, instead of steering their body through local physics |
 | `send_interval_ms` | 50 | sending | Send interval while moving (receivers also use it as the expected gap) |
 | `delay_min_ms` / `delay_max_ms` | 60 / 300 | receiving | Bounds for the display delay (it adapts to your connection's jitter) |

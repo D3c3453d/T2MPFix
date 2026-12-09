@@ -4,7 +4,8 @@
  * on an axis (about 1.3/s while moving). This half alone makes the others' stock code steer your avatar from
  * fresh data; with recv_fix on the receiving side it is what lets them interpolate your real path.
  * On moving terrain (lifts, platforms) the heartbeat is relative to it, so riding counts as moving while the lift
- * moves (send_rule.h). */
+ * moves (send_rule.h). Once the player comes to rest the rest state is sent a few more times, so that one lost
+ * "stopped" heartbeat doesn't leave the avatar off its place until stock's 30 s keep-alive (send_rule.h). */
 #include <windows.h>
 #include "engine.h"
 #include "common.h"
@@ -12,8 +13,9 @@
 #include "send_rule.h"
 
 static int interval_ms;
-static unsigned forced, forced_relobj, forced_lift;
+static unsigned forced, forced_relobj, forced_lift, forced_rest, with_pos;
 static lift_track_t lift;
+static send_rest_t rest;
 
 static int force(uint8_t *lg, uint8_t *hb)
 {
@@ -28,11 +30,16 @@ static int force(uint8_t *lg, uint8_t *hb)
     float ls = lift_speed(&lift, rel, rp, now);
     int why = send_force_why(now - FLD(lg, LG_LAST_SEND_MS, uint32_t), (uint32_t)interval_ms, (float *)(hb + HB_POS),
                              (float *)(hb + HB_VEL), FLD(hb, HB_HEADING, uint16_t), (float *)(lg + LG_SENT + HB_POS),
-                             (float *)(lg + LG_SENT + HB_VEL), FLD(lg, LG_SENT + HB_HEADING, uint16_t), rel, ls);
+                             (float *)(lg + LG_SENT + HB_VEL), FLD(lg, LG_SENT + HB_HEADING, uint16_t), rel, ls, &rest);
     if (!why) return 0;
     forced++;
     if (rel) forced_relobj++;
     if (why == SEND_WHY_LIFT) forced_lift++;
+    if (why == SEND_WHY_REST) forced_rest++;
+    /* a forced send always carries the position (send_rule.h) */
+    if (send_keep_pos((float *)(hb + HB_POS), (float *)(hb + HB_VEL), (float *)(lg + LG_SENT + HB_POS),
+                      (float *)(lg + LG_SENT + HB_VEL)))
+        with_pos++;
     return 1;
 }
 
@@ -50,8 +57,8 @@ static const char *init(const char *ini)
 
 static void exit_(void)
 {
-    logf_("send_fix: forced sends %u (%u on moving terrain, %u of them only for its motion)", forced, forced_relobj,
-          forced_lift);
+    logf_("send_fix: forced sends %u (%u on moving terrain, %u of them only for its motion; %u rest repeats; %u made "
+          "to carry the position)", forced, forced_relobj, forced_lift, forced_rest, with_pos);
 }
 
 const fix_t fix_send = { "send_fix", init, NULL, exit_ };

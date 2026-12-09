@@ -6,7 +6,25 @@
  * position relative to that object (0x5532a0) and, in one of its two velocity branches, the velocity minus the object's
  * (0x553260; Observed in game: 0 on a lift after the heartbeat when it starts), so a rider standing on a moving lift
  * has a constant position and no velocity in the heartbeat. Only the lift's own motion shows that the
- * rider moves in the world: lift_speed() measures it from the object's world position. */
+ * rider moves in the world: lift_speed() measures it from the object's world position.
+ *
+ * Coming to rest (refine item 7): the one final "stopped" heartbeat (velocity 0 after a moving one) used to be the
+ * only news that the player stopped; stock then stays silent (its predictor, run on our own last sent state, has
+ * nothing to correct) until its 30 s keep-alive. When that heartbeat was lost, the receiver kept the last moving
+ * state (recv_fix: extrapolated up to 100 ms, then held) and showed the avatar resting off its place, facing the
+ * last sent heading. So after any activity (moved, moving, turned, lift) ends, the rest state is sent again
+ * SEND_REST_REPEATS times, SEND_REST_REPEAT_MS apart: all of them are lost together with probability p^5 (p the loss
+ * rate). The spacing keeps them out of recv_fix's jitter estimate: interp_push() treats a receive gap over 3x the
+ * send interval (150 ms) as idle and re-times it instead of averaging it in.
+ *
+ * Such a repeat must carry the position. The send (0x554d40 -> 0x554ac0, Observed in the disassembly at
+ * 0x554af3..0x554b37) picks the smallest message that describes the change: when the flags are unchanged and both the
+ * velocity and the position equal the last sent ones within 0.02 per axis (0x68e9c0, epsilon at 0x81a3b0), it sends
+ * the facing only (0xab9e28), and the receiver fills position and velocity from what it holds. A repeat at rest (or a
+ * player pushing against a wall: velocity unchanged, position unchanged) then repeats nothing of the position, and
+ * one lost position heartbeat stays wrong. send_pos_omitted() is that test; fix_send.c then moves the last sent
+ * position out of the match just for this send (0x5556a0 calls 0x554d40 right after the decide, which reads it only
+ * there and then overwrites it with the new heartbeat). */
 #pragma once
 #include <math.h>
 #include <stdint.h>
@@ -14,26 +32,67 @@
 #define SEND_MOVED       0.02f   /* units the heartbeat position moved since the last one sent */
 #define SEND_MOVING      0.05f   /* u/s: heartbeat velocity, now or in the last one sent (one final "stopped") */
 #define SEND_LIFT_MOVING 0.05f   /* u/s: the moving terrain under the player */
+#define SEND_REST_REPEATS   4     /* rest-state heartbeats after the activity ends */
+#define SEND_REST_REPEAT_MS 300   /* their spacing (at least the send interval) */
 
-enum { SEND_WHY_MOVED = 1, SEND_WHY_MOVING = 2, SEND_WHY_TURNED = 4, SEND_WHY_LIFT = 8 };
+enum { SEND_WHY_MOVED = 1, SEND_WHY_MOVING = 2, SEND_WHY_TURNED = 4, SEND_WHY_LIFT = 8, SEND_WHY_REST = 16 };
+
+/* The rest-state repeats still owed; zeroed = none (no repeats before the player first moves). */
+typedef struct {
+    int left;
+} send_rest_t;
 
 static inline float send_len3(const float *v) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 
 /* Why to force a send (SEND_WHY_* bits), 0 = leave it to stock. since_ms: sim time since the last send (stock's or
  * ours); pos/vel/heading: the heartbeat stock just filled; sent_*: the last one sent; relobj: hb+0x22; lift_speed:
- * lift_speed() of that object. Positions are relative to relobj when it is not 0. */
+ * lift_speed() of that object. Positions are relative to relobj when it is not 0. rest: this player's repeats owed,
+ * updated here (call it on every decide stock said no to, and send whenever it returns non-zero). */
 static inline int send_force_why(uint32_t since_ms, uint32_t interval_ms, const float pos[3], const float vel[3],
                                  uint16_t heading, const float sent_pos[3], const float sent_vel[3],
-                                 uint16_t sent_heading, int32_t relobj, float lift_speed)
+                                 uint16_t sent_heading, int32_t relobj, float lift_speed, send_rest_t *rest)
 {
-    if (since_ms < interval_ms) return 0;
     float d[3] = { pos[0] - sent_pos[0], pos[1] - sent_pos[1], pos[2] - sent_pos[2] };
     int why = 0;
     if (send_len3(d) > SEND_MOVED) why |= SEND_WHY_MOVED;
     if (send_len3(vel) > SEND_MOVING || send_len3(sent_vel) > SEND_MOVING) why |= SEND_WHY_MOVING;
     if (heading != sent_heading) why |= SEND_WHY_TURNED;
     if (relobj && lift_speed > SEND_LIFT_MOVING) why |= SEND_WHY_LIFT;
-    return why;
+    if (why) {
+        rest->left = SEND_REST_REPEATS;   /* repeat the state once the activity ends */
+        return since_ms >= interval_ms ? why : 0;
+    }
+    uint32_t gap = interval_ms > SEND_REST_REPEAT_MS ? interval_ms : SEND_REST_REPEAT_MS;
+    if (rest->left > 0 && since_ms >= gap) {
+        rest->left--;
+        return SEND_WHY_REST;
+    }
+    return 0;
+}
+
+/* Whether the engine would send this heartbeat without its position (facing only): position and velocity equal the
+ * last sent ones within SEND_SAME_EPS on every axis (0x68e9c0 tests |a - b| <= eps per axis). The flags are not
+ * checked: when they changed, the engine already sends a larger message. */
+#define SEND_SAME_EPS 0.02f   /* 0x81a3b0 */
+static inline int send_same_axes(const float *a, const float *b)
+{
+    return fabsf(a[0] - b[0]) <= SEND_SAME_EPS && fabsf(a[1] - b[1]) <= SEND_SAME_EPS
+        && fabsf(a[2] - b[2]) <= SEND_SAME_EPS;
+}
+static inline int send_pos_omitted(const float pos[3], const float vel[3], const float sent_pos[3],
+                                   const float sent_vel[3])
+{
+    return send_same_axes(vel, sent_vel) && send_same_axes(pos, sent_pos);
+}
+
+/* Make a forced send carry its position: if the engine would send the facing only, move the last sent position (in
+ * the ghost, lg+0x10) 1 unit off on x, out of the 0.02 match; 0x554d40 overwrites it with this heartbeat right after.
+ * Returns 1 if it did. */
+static inline int send_keep_pos(const float pos[3], const float vel[3], float sent_pos[3], const float sent_vel[3])
+{
+    if (!send_pos_omitted(pos, vel, sent_pos, sent_vel)) return 0;
+    sent_pos[0] = pos[0] + 1.0f;
+    return 1;
 }
 
 typedef struct {

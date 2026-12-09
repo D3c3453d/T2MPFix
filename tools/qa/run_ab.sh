@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # A/B test: one moving player (bot), one observer; same session flow for every mode.
 #   run_ab.sh <seconds> <mode>...       modes: stock fixed send_only recv_only steer_only
+#   env: MOVER=host|client1 (default client1), BOT=<tools/qa/bots/ name> for the mover (default walker), NETSIM
 # Results: tools/qa/results/<stamp>_<mode>/{host,client1}_tel.csv, meta.json (lanes.py meta: mode, ini, DLL and FM
 # SHA-256 per lane) and summary.json (with that meta)
 set -uo pipefail
 test=${T2_TEST_DIR:?set T2_TEST_DIR to the Windows folder that holds the test lanes, as a WSL path}
 cd "$(dirname "$0")"
 secs=$1; shift
-mover=${MOVER:-client1}   # which lane runs the walker bot
+mover=${MOVER:-client1}   # which lane runs the moving bot
+bot=${BOT:-walker}        # which bot it runs (tools/qa/bots/<bot>.txt)
+[ -f "bots/$bot.txt" ] || { echo "no bot bots/$bot.txt"; exit 1; }
 stamp=$(date +%Y%m%d_%H%M%S)
 for mode in "$@"; do
-  out=results/${stamp}_${mode}_${mover}${NETSIM:+_net${NETSIM//,/-}}${STEER:+_steer$STEER}
+  out=results/${stamp}_${mode}_${mover}${NETSIM:+_net${NETSIM//,/-}}${STEER:+_steer$STEER}${BOT:+_$BOT}
   mkdir -p "$out"
   python3 -I lanes.py kill
-  if [ "$mover" = host ]; then bots="host:walker client1:idle"; else bots="host:idle client1:walker"; fi
+  if [ "$mover" = host ]; then bots="host:$bot client1:idle"; else bots="host:idle client1:$bot"; fi
   started=0
   for try in 1 2; do    # injected menu clicks are occasionally dropped; relaunch once
     python3 -I lanes.py kill

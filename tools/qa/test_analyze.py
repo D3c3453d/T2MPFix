@@ -604,5 +604,60 @@ check(m2['mode_changes'] == 4 and m2['mode_missed'] == 0 and 24 <= m2['mode_lag_
 m3 = run_long(lambda t: 0, lambda t: 0, lambda t: 0, lambda t: 1 if 1000 <= t < 8000 else 0, 9000)
 check(m3['mode_changes'] == 0 and m3['mode_missed'] == 0 and m3['mode_lag_ms_p50'] is None,
       f"unjudgeable changes: {m3['mode_changes']} {m3['mode_missed']}")
+# u. per stop (refine item 7): three moves of 0.5 s at 10 u/s, each followed by a rest (2.5, 2.5, 3 s). The avatar
+# follows 150 ms late; at the second stop it rests `short` units short and faces `turned` degrees off (a lost
+# "stopped" heartbeat); `blip` puts it 1.0 off for two frames of the first stop (the median ignores that).
+from analyze import stop_medians, REST_OFF, FACING_REST_OFF
+def walk3(t):
+    moving = sum(max(0, min(t, a + 500) - a) for a in (0, 3000, 6000))
+    return (10 * moving / 1000, 0.0, 5.0)
+def run_stops(short=0.5, turned=10.0, blip=False, extra=()):
+    L2, R2 = [], []
+    for t in range(0, 9000, 16):
+        p = walk3(t)
+        a = list(lift(walk3(max(0, t - 150))))
+        h = 0
+        if 3650 <= t < 6150:
+            a[0] = min(a[0], 10 - short)
+            h = deg(turned)
+        if blip and t in (2400, 2416):
+            a[1] += 1.0
+        L2.append(f"L,{t:.3f},0,1,{p[0]:.3f},{p[1]:.3f},{p[2]:.3f},0,0.000,0.000,0.000,0,0")
+        R2.append(f"R,{t:.3f},0,2,00000003,{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},"
+                  f"{a[0]:.3f},{a[1]:.3f},{a[2]:.3f},1,0,100.0,0,0,0.000,0.000,0.000,{h},{h},0")
+    return analyze(write(L2 + list(extra)), write(R2))
+u1 = run_stops(blip=True)
+check(u1['rest_stops'] == 3 and u1['rest_stops_off'] == 1 and near(u1['rest_stop_err_max'], 0.5, 0.01)
+      and near(u1['rest_err_max'], 1.0, 0.01), f"stops: {u1['rest_stops']} {u1['rest_stops_off']} "
+      f"{u1['rest_stop_err_max']} {u1['rest_err_max']}")
+check(u1['facing_rest_stops'] == 3 and u1['facing_rest_stops_off'] == 1 and near(u1['facing_rest_stop_err_max'], 10, 0.1),
+      f"facing stops: {u1['facing_rest_stops']} {u1['facing_rest_stops_off']} {u1['facing_rest_stop_err_max']}")
+u2 = run_stops(short=0.0, turned=0.0)
+check(u2['rest_stops'] == 3 and u2['rest_stops_off'] == 0 and u2['rest_stop_err_max'] < 0.01
+      and u2['facing_rest_stops_off'] == 0 and u2['facing_rest_stop_err_max'] == 0, f"good stops: {u2['rest_stops_off']} "
+      f"{u2['rest_stop_err_max']} {u2['facing_rest_stops_off']}")
+#   the thresholds: just under and just over REST_OFF / FACING_REST_OFF
+u3 = run_stops(short=REST_OFF - 0.02, turned=FACING_REST_OFF - 0.1)
+u4 = run_stops(short=REST_OFF + 0.02, turned=FACING_REST_OFF + 0.1)
+check(u3['rest_stops_off'] == 0 and u3['facing_rest_stops_off'] == 0 and u4['rest_stops_off'] == 1
+      and u4['facing_rest_stops_off'] == 1, f"thresholds: {u3['rest_stops_off']} {u3['facing_rest_stops_off']} "
+      f"{u4['rest_stops_off']} {u4['facing_rest_stops_off']}")
+#   windows: a mark inside the bad stop splits it in two (like a freeze), each window counts its part
+u5 = run_stops(extra=["M,2000.000,0,mark a", "M,5000.000,0,mark b"])
+check(u5['windows']['a']['facing_rest_stops'] == 2 and u5['windows']['a']['facing_rest_stops_off'] == 1
+      and u5['windows']['b']['facing_rest_stops'] == 2 and u5['windows']['b']['facing_rest_stops_off'] == 1,
+      f"facing stop windows: {u5['windows']['a']['facing_rest_stops']} {u5['windows']['b']['facing_rest_stops']}")
+check(u5['windows']['a']['rest_stops'] == 2 and u5['windows']['a']['rest_stops_off'] == 1
+      and u5['windows']['b']['rest_stops'] == 2 and u5['windows']['b']['rest_stops_off'] == 1, f"stop windows: "
+      f"{u5['windows']['a']['rest_stops']} {u5['windows']['a']['rest_stops_off']} {u5['windows']['b']['rest_stops']}")
+check(stop_medians([{'r': 1}, {'r': 3}, {}, {'r': 5}], [True, True, True, True], 'r') == [2, 5]
+      and stop_medians([{'r': 1}, {'r': 3}, {'r': 5}], [True, False, True], 'r') == [1, 5]
+      and stop_medians([{}], [True], 'r') == []
+      and stop_medians([{'r': 0}, {'r': 0}, {'r': 9}, {}, {'r': 0}, {'r': 0}, {'r': 9}], [True] * 7, 'r') == [0, 0],
+      "stop_medians (a median, not a mean)")
+check(REST_OFF == 0.1 and FACING_REST_OFF == 2.0, f"thresholds changed: {REST_OFF} {FACING_REST_OFF}: update NOTES")
+#   a stop at the bars (within float and u16-heading rounding, just under them) is not off
+check(run_stops(short=0.1, turned=0.0)['rest_stops_off'] == 0 and run_stops(short=0.0, turned=2.0)['facing_rest_stops_off'] == 0,
+      "exactly at the thresholds is not off")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

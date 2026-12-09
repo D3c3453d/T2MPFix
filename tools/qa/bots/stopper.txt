@@ -1,0 +1,23 @@
+# Stop-and-rest routine for the moving player (refine item 7): six short moves per loop (run, turn, sidestep, run
+# back, turn back, sidestep back), each followed by 2.5 s standing still, so a lost "stopped" heartbeat shows as a
+# resting avatar off its place (analyze.py rest_stops_off) or facing the wrong way (facing_rest_stops_off).
+# The moves cancel out over a loop (forward and back run speeds differ a little: the player drifts slowly).
+loop 18000
+0     mark run_fwd
+0     bind forward 4
+500   bind forward 0
+3000  mark turn_l
+3000  bind turn 1
+3300  bind turn 0
+6000  mark side_r
+6000  bind sidestep 1
+6600  bind sidestep 0
+9000  mark run_back
+9000  bind forward -4
+9500  bind forward 0
+12000 mark turn_r
+12000 bind turn -1
+12300 bind turn 0
+15000 mark side_l
+15000 bind sidestep -1
+15600 bind sidestep 0

@@ -37,13 +37,15 @@ static void send_stream(const sender_t *s)
     double frame = 1000.0 / s->fps, last = -1e9;
     uint16_t seq = s->seq0;
     double next_stock = 0;
-    int was_moving = 0;
+    int was_moving = 0, rest_left = 0;
     for (double t = 0; t < s->dur && np < MAXP; t += frame) {
         double ph = t - s->period * (int)(t / s->period);
         int moving = ph >= s->t0 && ph < s->t1;
         int send = 0;
         if (s->fixed) {
             send = (moving || was_moving) && t - last >= 50;     /* one final "stopped" heartbeat after a stop */
+            if (moving || was_moving) rest_left = 4;             /* then the rest state 4 more times, 300 ms apart */
+            else if (rest_left && t - last >= 300) { send = 1; rest_left--; }   /* (send_rule.h, refine item 7) */
         } else if (moving) {
             double gap = s->stock_gap > 0 ? s->stock_gap : 300 + frand() * 1700;
             if (t >= next_stock && t - last >= 100) { send = 1; next_stock = t + gap; }
