@@ -213,5 +213,15 @@ H7 = H3 + [','.join(p[:3] + ['3', p[4], p[5], p[6], f"{float(p[7]) + 10:.3f}"] +
 up = analyze(sender(path, S3), write(sorted(R_rows(lambda t: lift(path(max(0, t - 150)), 1.5)) + far,
                                             key=lambda l: float(l.split(',')[1])) + H7))
 check(up['ghost_obj'] == 2 and up['ghost_by'] == 'heartbeat seq', f"z ignored in matching: {up['ghost_by']} {up['ghost_scores']}")
+# n. the CLI stores lanes.py meta in the result JSON (--meta), next to the metrics
+import json, subprocess
+with tempfile.TemporaryDirectory() as d:
+    mj, oj = os.path.join(d, 'meta.json'), os.path.join(d, 'out.json')
+    json.dump({'host': {'mode': 'fixed', 'dll_sha256': 'ab' * 32}}, open(mj, 'w'))
+    subprocess.run([sys.executable, '-I', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'analyze.py'),
+                    sender(path), receiver(lambda t: lift(path(max(0, t - 150)), 1.5)), '--json', oj, '--meta', mj],
+                   capture_output=True, check=True)
+    cli = json.load(open(oj))
+    check(cli.get('meta', {}).get('host', {}).get('mode') == 'fixed' and 'path_dev_max' in cli, f"--meta: {list(cli)}")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

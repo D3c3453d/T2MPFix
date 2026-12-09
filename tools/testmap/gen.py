@@ -12,12 +12,14 @@ Writes into <dir>:
                       (the tm prefix keeps DromEd's output away from the lane's own MISS<N>.MIS)
   fm/strings/missflag.str, fm/intrface/miss<N>/english/goals.str
   zones.json          place targets and expectations for tools/qa/testmap.py
---check reads a mission DromEd saved and lists every spec object or link that is not in it: DromEd drops bad DML
-without a word (a name that is already an archetype's, a link with no block before the next statement).
+--check reads a mission DromEd saved and lists every difference from the spec: a missing object, link or script
+module (DromEd drops bad DML without a word: a name that is already an archetype's, a link with no block before the
+next statement), a brush whose medium, centre or size differs, an object at another position or heading, and a
+property in PROP_FIELDS with another value (a stale FM, built before a spec change, fails here).
 The template is a DromEd-made empty mission with texture families (see build.sh). No game data is written here:
 the template comes from the user's own DromEd.
 """
-import argparse, json, os, sys
+import argparse, json, os, struct, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -201,14 +203,111 @@ def generate(template, out, zone_keys=None, doc=None):
     return sel
 
 
+def _str(b):
+    return b.split(b'\0')[0].decode('latin1')
+
+
+# Properties --check compares: (property, field) -> (decoder of the saved record, kind). Field None = a one-value
+# property. Layouts read from saved missions (2026-12-09); properties and fields not listed here are not compared.
+PROP_FIELDS = {
+    ('FlowGroup', None): (lambda b: struct.unpack_from('<i', b)[0], 'int'),
+    ('AI_Patrol', None): (lambda b: struct.unpack_from('<i', b)[0] != 0, 'bool'),
+    ('TrapQVar', None): (lambda b: _str(b[4:]), 'str'),                     # u32 length, then the text
+    ('Light', 'brightness'): (lambda b: struct.unpack_from('<f', b)[0], 'float'),
+    ('PhysDims', 'Size'): (lambda b: struct.unpack_from('<3f', b, 32), 'vec'),
+    ('PhysRope', 'Length'): (lambda b: struct.unpack_from('<f', b)[0], 'float'),
+    ('PhysRope', 'Desired Length'): (lambda b: struct.unpack_from('<f', b, 8)[0], 'float'),
+    ('Scripts', 'Script 0'): (lambda b: _str(b[:32]), 'str'),               # 4 x 32-byte names, u32 don't inherit
+    ("Scripts", "Don't Inherit"): (lambda b: struct.unpack_from('<I', b, 128)[0] != 0, 'bool'),
+}
+POS_EPS = 0.01        # position tolerance (the saved floats are the DML's)
+HEADING_EPS = 2       # heading tolerance in 1/65536 turns
+
+
+def same(kind, want, got):
+    if kind == 'vec':
+        return all(abs(float(a) - b) <= 1e-3 for a, b in zip(want, got))
+    if kind == 'float':
+        return abs(float(want) - got) <= 1e-3
+    if kind == 'str':
+        return str(want).strip('"') == got
+    return want == got
+
+
+def check_brushes(m, brushes):
+    """Problems of the saved BRLIST against the spec brushes (ids 1..n in order, as brush_records writes them)."""
+    have, out = mis.brush_list(m), []
+    for i, b in enumerate(brushes, 1):
+        x0, x1, y0, y1, z0, z1 = b.box
+        pos, half = ((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), ((x1 - x0) / 2, (y1 - y0) / 2, (z1 - z0) / 2)
+        media = -4 if b.kind == 'flow' else MEDIA[b.kind]
+        what = f'brush {i} ({b.kind}{", " + b.note if b.note else ""})'
+        if i not in have:
+            out.append(f'{what} is missing')
+            continue
+        gm, gbase, gpos, ghalf = have[i]
+        if gm != media or (b.kind == 'flow' and gbase != b.group):
+            out.append(f'{what}: medium {gm} (group {gbase}) in the mission, spec {media}')
+        elif any(abs(a - c) > 1e-3 for a, c in zip(pos + half, gpos + ghalf)):
+            box = tuple(round(v, 3) for k in range(3) for v in (gpos[k] - ghalf[k], gpos[k] + ghalf[k]))
+            out.append(f'{what}: box {box} in the mission, spec {b.box}')
+    # beyond the spec's brushes DromEd adds only room brushes (media -5, brush_to_room; Observed: one per mission)
+    out += [f'brush {i} (medium {have[i][0]}) is in the mission but not in the spec'
+            for i in sorted(have) if i > len(brushes) and have[i][0] != -5]
+    return out
+
+
+def check_objects(m, objects, ids):
+    """Problems of positions, headings and PROP_FIELDS properties of the spec objects found in the mission."""
+    pos = mis.prop_records(m, 'Position')
+    recs = {}
+    out = []
+    for o in objects:
+        oid = ids.get(o.name.lower())
+        if oid is None:
+            continue                                   # reported as missing
+        if o.pos is not None:
+            b = pos.get(oid)
+            if b is None or len(b) < 22:
+                out.append(f'object {o.name} has no position')
+            else:
+                loc, head = struct.unpack_from('<3f', b), struct.unpack_from('<H', b, 20)[0]
+                if any(abs(float(a) - c) > POS_EPS for a, c in zip(o.pos, loc)):
+                    out.append(f'object {o.name} at {tuple(round(v, 3) for v in loc)} in the mission, spec {o.pos}')
+                if o.heading is not None:
+                    want = int(heading_hex(o.heading), 16)
+                    if min((head - want) % 65536, (want - head) % 65536) > HEADING_EPS:
+                        out.append(f'object {o.name}: heading {head:#06x} in the mission, spec {want:#06x}')
+        for name, val in o.props:
+            fields = val.items() if isinstance(val, dict) else [(None, val)]
+            for field, want in fields:
+                if (name, field) not in PROP_FIELDS:
+                    continue
+                dec, kind = PROP_FIELDS[(name, field)]
+                if name not in recs:
+                    recs[name] = mis.prop_records(m, name)
+                b = recs[name].get(oid)
+                label = f'{name}{"." + field if field else ""}'
+                if b is None:
+                    out.append(f'object {o.name}: property {label} is not set')
+                    continue
+                got = dec(b)
+                if not same(kind, want, got):
+                    out.append(f'object {o.name}: {label} = {got!r} in the mission, spec {want!r}')
+    return out
+
+
 def check(path, n, zone_keys=None):
-    """Problems (strings) of the saved mission `path` against mission n of the spec: missing objects, missing links.
+    """Problems (strings) of the saved mission `path` against mission n of the spec: missing objects, links and
+    script modules; brushes, object positions/headings and PROP_FIELDS properties that differ.
     A link to an archetype (spec.ARCHETYPE_TARGETS) only needs its source and relation, with a negative target."""
     m = mis.read(path)
     ids = {name.lower(): oid for oid, name in mis.symnames(m).items() if oid > 0}
     have = set(mis.links(m))
-    _, _, objects, links, _ = layout(select(zone_keys)[n])
+    _, brushes, objects, links, _ = layout(select(zone_keys)[n])
     out = [f'object {o.name} ({o.arch}) is missing' for o in objects if o.name.lower() not in ids]
+    out += check_brushes(m, brushes)
+    out += check_objects(m, objects, ids)
     mods = [s.lower().removesuffix('.osm') for s in mis.script_modules(m)]   # DromEd saves 'convict.osm'
     out += [f'script module {s} is not loaded (ScrModules: {mods})' for s in spec.SCRIPT_MODULES if s not in mods]
     for l in links:
@@ -236,8 +335,9 @@ def main():
         bad = check(a.check, a.mission, keys)
         for b in bad:
             print(f'mission {a.mission}: {b}')
-        print(f'mission {a.mission}: ' + (f'FAIL, {len(bad)} problem(s)' if bad else
-                                          'all spec objects, links and script modules are in the saved mission'))
+        ok = ('all spec brushes, objects (positions, checked properties), links and script modules match the saved '
+              'mission')
+        print(f'mission {a.mission}: ' + (f'FAIL, {len(bad)} problem(s)' if bad else ok))
         sys.exit(1 if bad else 0)
     if not (a.template and a.out):
         ap.error('--template and --out are required (or --check)')

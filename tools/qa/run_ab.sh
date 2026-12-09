@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # A/B test: one moving player (bot), one observer; same session flow for every mode.
 #   run_ab.sh <seconds> <mode>...       modes: stock fixed send_only recv_only steer_only
-# Results: tools/qa/results/<stamp>_<mode>/{host,client1}_tel.csv and summary.json
+# Results: tools/qa/results/<stamp>_<mode>/{host,client1}_tel.csv, meta.json (lanes.py meta: mode, ini, DLL and FM
+# SHA-256 per lane) and summary.json (with that meta)
 set -uo pipefail
 test=${T2_TEST_DIR:?set T2_TEST_DIR to the Windows folder that holds the test lanes, as a WSL path}
 cd "$(dirname "$0")"
@@ -17,6 +18,7 @@ for mode in "$@"; do
   for try in 1 2; do    # injected menu clicks are occasionally dropped; relaunch once
     python3 -I lanes.py kill
     python3 -I lanes.py setup "$mode" $bots >/dev/null
+    python3 -I lanes.py meta host client1 "$out/meta.json"
     python3 -I lanes.py launch host client1 >/dev/null
     python3 -I lanes.py start_session host client1 >/dev/null
     if python3 -I lanes.py wait_ingame host client1 60; then started=1; break; fi
@@ -37,5 +39,5 @@ EOF
   done
   if [ "$mover" = host ]; then snd=host; rcv=client1; else snd=client1; rcv=host; fi
   echo "== $mode: $rcv's view of $snd (moving)"
-  python3 -I analyze.py "$out/${snd}_tel.csv" "$out/${rcv}_tel.csv" --json "$out/summary.json"
+  python3 -I analyze.py "$out/${snd}_tel.csv" "$out/${rcv}_tel.csv" --json "$out/summary.json" --meta "$out/meta.json"
 done

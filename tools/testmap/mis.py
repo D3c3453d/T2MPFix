@@ -113,3 +113,28 @@ def links(m):
             _, src, dst, fl = struct.unpack_from('<iiih', d, o)
             out.append((rels[fl - 1] if 0 < fl <= len(rels) else f'?{fl}', src, dst))
     return out
+
+
+def prop_records(m, name):
+    """{object id: raw bytes} of the property chunk P$<name> (records: i32 obj, u32 size, data)."""
+    d, o, out = _chunk(m, 'P$' + name), 0, {}
+    while o + 8 <= len(d):
+        oid, sz = struct.unpack_from('<iI', d, o)
+        out[oid] = d[o + 8:o + 8 + sz]
+        o += 8 + sz
+    return out
+
+
+def brush_list(m):
+    """{brush id: (media, base, pos, half)} from BRLIST (76-byte headers, then 10 bytes per face; flow brushes
+    (media -4) have no faces). DromEd pads the chunk with zeros after the last record: a record with id 0 ends it."""
+    d, o, out = m['data'][key(m, 'BRLIST')][1], 0, {}
+    while o + 76 <= len(d):
+        bid, _, _, base, media = struct.unpack_from('<hhihb', d, o)
+        if bid <= 0:
+            break
+        pos, half = struct.unpack_from('<3f', d, o + 12), struct.unpack_from('<3f', d, o + 24)
+        nf = d[o + 0x43]
+        out[bid] = (media, base, pos, half)
+        o += 76 + (10 * nf if media != -4 else 0)
+    return out

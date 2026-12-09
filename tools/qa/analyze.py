@@ -2,6 +2,7 @@
 (R lines for the ghost of that player). Both machines run on one PC, so the QPC timestamps share a clock.
 
   python3 -I analyze.py <sender T2MPFix_tel.csv> <receiver T2MPFix_tel.csv> [--window LABEL[,LABEL…]] [--json out.json]
+                        [--meta lanes.json]   (lanes.py meta output, stored in the result as 'meta')
 
 Metrics (units are Dark units, roughly 1 ft; times in ms):
   path_dev     distance from the displayed avatar to the nearest point of the true path in the
@@ -359,6 +360,8 @@ if __name__ == '__main__':
     args = sys.argv[1:]
     win = args[args.index('--window') + 1].split(',') if '--window' in args else None
     out = analyze(args[0], args[1], windows=win)
+    if '--meta' in args:
+        out['meta'] = json.load(open(args[args.index('--meta') + 1]))
     print(json.dumps(out, indent=1))
     if '--json' in args:
         json.dump(out, open(args[args.index('--json') + 1], 'w'), indent=1)

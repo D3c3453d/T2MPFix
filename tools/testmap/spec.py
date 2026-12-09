@@ -13,7 +13,14 @@ numbers and our own layout.
 Object names must not be archetype names (compared without case): DromEd's DML `Create` silently makes nothing when
 the name is taken (Observed: "door1", "key1" and "servant" clash with the gamesys archetypes Door1, Key1, servant).
 build.sh checks every object and link in the saved missions (gen.py --check).
+
+TESTMAP_MUTANT (environment) builds a deliberately broken FM for a judge's mutation twin; testmap.sh refuses to run
+with it set. 'dry_pool': zone W's basin without its water (the swim targets must FAIL). Rebuild without it afterwards.
 """
+import os
+
+MUTANT = os.environ.get('TESTMAP_MUTANT', '')
+assert MUTANT in ('', 'dry_pool'), f'unknown TESTMAP_MUTANT {MUTANT!r}'
 
 # ---- the player (see docs/NOTES.md "Test missions": numbers marked there as Observed / Derived) ----------------------
 # Observed in Thief2MP.exe 1.29 (0x548f10): 5 submodels at z +1.8 (head sphere r 1.2), -0.6 (body sphere r 1.2),
@@ -283,6 +290,8 @@ def _pool():
     br = [Brush('air', (56, 80, -12, 12, -12, 0), TEX['water'], note='pool basin (room)'),
           Brush('water', pool, TEX['water'], room=False, note='pool, 11 deep, surface z -1'),
           Brush('flow', pool, group=1, note='pool flow group 1 (bl)')]
+    if MUTANT == 'dry_pool':               # mutation twin of the swim judge: the basin without its water
+        br = br[:1]
     for k in range(11):                    # exit steps at the east end, rise 1, run 1.5, tops -11 .. -1 (rise 2 stopped a
         x0 = 63.5 + 1.5 * k                # swimmer at x 75, Observed)
         br.append(Brush('solid', (x0, 80, -4, 4, -12, -11 + k), TEX['ledge'], note=f'pool step {k + 1}'))

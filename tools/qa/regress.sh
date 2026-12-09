@@ -43,14 +43,16 @@ check "steer_fix only" "$(latest steer_only_client1)/summary.json" "path_dev_max
 # mixed: the moving player runs stock (no T2MPFix), the observer runs T2MPFix
 python3 -I lanes.py kill
 python3 -I lanes.py setup fixed host:idle client1:walker:stock >/dev/null
+out=results/$(date +%Y%m%d_%H%M%S)_mixed; mkdir -p "$out"
+python3 -I lanes.py meta host client1 "$out/meta.json"
 python3 -I lanes.py launch host client1 >/dev/null
 python3 -I lanes.py start_session host client1 >/dev/null
 python3 -I lanes.py wait_ingame host client1 60 >/dev/null || echo "mixed: session did not start"
 python3 -I -c "import time; time.sleep(70)"
-out=results/$(date +%Y%m%d_%H%M%S)_mixed; mkdir -p "$out"
 for l in host client1; do cp $test/$l/T2MPFix_tel.csv "$out/${l}_tel.csv"; [ -f $test/$l/crash.dmp ] && echo "CRASH $l" && fail=1; done
 python3 -I lanes.py kill
-python3 -I analyze.py "$out/client1_tel.csv" "$out/host_tel.csv" --json "$out/summary.json" >/dev/null
+python3 -I analyze.py "$out/client1_tel.csv" "$out/host_tel.csv" --json "$out/summary.json" \
+  --meta "$out/meta.json" >/dev/null
 check "mixed (mover without fix)" "$out/summary.json" "fixed_frames == 0 and path_dev_max < 4"
 crashes=$(find results -name '*_crash.dmp' -newer "$marker"); rm -f "$marker"
 [ -n "$crashes" ] && echo "CRASH: $crashes" && fail=1

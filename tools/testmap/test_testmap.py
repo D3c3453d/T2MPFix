@@ -4,7 +4,7 @@ The geometry model is the generator's own: brushes are applied in order and the 
 decides its medium (Dark CSG order); outside every brush is solid. These checks catch layout mistakes before a
 DromEd build; they don't replace the in-game checks of tools/qa/testmap.sh.
 """
-import os, struct, sys, tempfile, unittest
+import os, shutil, struct, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -232,6 +232,137 @@ class Output(unittest.TestCase):
 
 
 
+class Check(unittest.TestCase):
+    """gen.py --check on a mission made here: brushes, positions, headings and properties against the spec."""
+    def mission(self, brushes, objects=(), props=None):
+        tx = {t: 1 for t in spec.TEX.values()}
+        bl = b''.join(gen.brush_records(brushes, tx))
+        pos = b''.join(struct.pack('<iI', oid, 22) + struct.pack('<3fhh3H', *o.pos, -1, -1, 0, 0,
+                                                                   int(gen.heading_hex(o.heading or 0), 16))
+                       for oid, o in objects)
+        data = {b'BRLIST\0\0\0\0\0\0': (b'', bl), b'P$Position\0\0': (b'', pos)}
+        for name, recs in (props or {}).items():
+            data[f'P${name}'.encode().ljust(12, b'\0')[:12]] = (b'', b''.join(struct.pack('<iI', oid, len(d)) + d
+                                                                            for oid, d in recs))
+        return {'data': data}
+
+    def test_brushes(self):
+        _, brushes, _, _, _ = gen.layout(gen.select(['C'])[1])
+        m = self.mission(brushes)
+        self.assertEqual(gen.check_brushes(m, brushes), [])
+        # review T5: a spec change to the crawlspace height checked clean against the old FM
+        crawl = next(b for b in brushes if 'crawlspace' in b.note)
+        old = crawl.box
+        crawl.box = old[:5] + (5.5,)
+        try:
+            bad = gen.check_brushes(m, brushes)
+        finally:
+            crawl.box = old
+        self.assertEqual(len(bad), 1)
+        self.assertIn('crawlspace', bad[0])
+        self.assertIn('is missing', gen.check_brushes(self.mission(brushes[:-1]), brushes)[0])
+        water = [spec.Brush('water', (0, 8, 0, 8, -4, 0), spec.TEX['water'])]
+        self.assertIn('medium', gen.check_brushes(self.mission(water), [spec.Brush('air', (0, 8, 0, 8, -4, 0),
+                                                                                    spec.TEX['water'])])[0])
+        flow = [spec.Brush('flow', (0, 8, 0, 8, -4, 0), group=1)]
+        self.assertEqual(gen.check_brushes(self.mission(flow), flow), [])
+        self.assertIn('group', gen.check_brushes(self.mission(flow), [spec.Brush('flow', (0, 8, 0, 8, -4, 0),
+                                                                                   group=2)])[0])
+
+    def test_objects(self):
+        door = spec.Obj('tm_door', '"Wood4x8"', (14, 34, 4), heading=180)
+        flow = spec.Obj('flow_pool', '"Water Blue Flow Group"', props=[('FlowGroup', 1)])
+        pad = spec.Obj('tele_pad', '"BoundsTrigger"', (-88, -52, 2),
+                       props=[('PhysDims', {'Size': (4.0, 4.0, 4.0)}),
+                              ('Scripts', {'Script 0': '"TrigOBBPlayer"', "Don't Inherit": True})])
+        q = spec.Obj('exit_goal', '"QuestVarTrap"', (0, 112, 1), props=[('TrapQVar', '"=1:goal_state_0"')])
+        ids = {'tm_door': 20, 'flow_pool': 23, 'tele_pad': 36, 'exit_goal': 49}
+        objs = [door, flow, pad, q]
+        props = {'FlowGroup': [(23, struct.pack('<i', 1))],
+                 'PhysDims': [(36, struct.pack('<13f', *[0.0] * 8, 4.0, 4.0, 4.0, 0.0, 0.0))],
+                 'Scripts': [(36, b'TrigOBBPlayer'.ljust(128, b'\0') + struct.pack('<I', 1))],
+                 'TrapQVar': [(49, struct.pack('<I', 16) + b'=1:goal_state_0\0')]}
+        m = self.mission([], [(ids[o.name], o) for o in objs if o.pos], props)
+        self.assertEqual(gen.check_objects(m, objs, ids), [])
+        moved = spec.Obj('tm_door', '"Wood4x8"', (14, 34.5, 4), heading=90)
+        bad = gen.check_objects(m, [moved], ids)
+        self.assertEqual(len(bad), 2)
+        self.assertIn('at (14.0, 34.0, 4.0)', bad[0])
+        self.assertIn('heading', bad[1])
+        for o in (spec.Obj('flow_pool', 'x', props=[('FlowGroup', 2)]),
+                  spec.Obj('tele_pad', 'x', (-88, -52, 2), props=[('PhysDims', {'Size': (4.0, 4.0, 5.0)})]),
+                  spec.Obj('tele_pad', 'x', (-88, -52, 2), props=[('Scripts', {'Script 0': '"TrigOBBOther"'})]),
+                  spec.Obj('tele_pad', 'x', (-88, -52, 2), props=[('Scripts', {"Don't Inherit": False})]),
+                  spec.Obj('exit_goal', 'x', (0, 112, 1), props=[('TrapQVar', '"=1:goal_state_1"')]),
+                  spec.Obj('exit_goal', 'x', (0, 112, 1), props=[('FlowGroup', 1)])):     # not set at all
+            self.assertEqual(len(gen.check_objects(m, [o], ids)), 1, o.props)
+        # headings compare on the circle: 0xffff is 1 from 0
+        north = spec.Obj('tm_door', 'x', (14, 34, 4), heading=0)
+        m0 = self.mission([], [(20, spec.Obj('tm_door', 'x', (14, 34, 4), heading=359.995))])
+        self.assertEqual(gen.check_objects(m0, [north], ids), [])
+        self.assertEqual(len(gen.check_objects(m0, [spec.Obj('tm_door', 'x', (14, 34, 4), heading=1)], ids)), 1)
+        # a property this check doesn't know is not compared
+        self.assertEqual(gen.check_objects(m, [spec.Obj('flow_pool', 'x', props=[('Unknown', 3)])], ids), [])
+
+    def test_check_uses_every_comparison(self):
+        # gen.check() on a whole (made-up) mission: brushes, positions and properties, not only names and links
+        _, brushes, objects, _, _ = gen.layout(gen.select(['W'])[1])
+        named = objects
+        ids = {o.name: 100 + k for k, o in enumerate(named)}
+        sym = b''.join(struct.pack('<iII', ids[o.name], len(o.name) + 5, len(o.name) + 1) + o.name.encode() + b'\0'
+                       for o in named)
+        props = {'FlowGroup': [(ids['flow_pool'], struct.pack('<i', 1))],
+                 'Light': [(ids[o.name], struct.pack('<f', dict(o.props)['Light']['brightness']) + bytes(24))
+                           for o in named if 'Light' in dict(o.props)],
+                 'Scripts': [(ids[o.name], dict(o.props)['Scripts']['Script 0'].strip('"').encode().ljust(128, b'\0')
+                              + struct.pack('<I', bool(dict(o.props)['Scripts'].get("Don't Inherit"))))
+                             for o in named if 'Scripts' in dict(o.props)]}
+        m = self.mission(brushes, [(ids[o.name], o) for o in named if o.pos], props)
+        m['data'][b'P$SymName\0\0\0'] = (b'', sym)
+        m['data'][b'ScrModules\0\0'] = (b'', b''.join(n.encode().ljust(128, b'\0') for n in spec.SCRIPT_MODULES))
+        _, _, _, links, _ = gen.layout(gen.select(['W'])[1])
+        rels = sorted({l.rel for l in links})
+        m['data'][b'Relations\0\0\0'] = (b'', b''.join(r.encode().ljust(32, b'\0') for r in rels))
+        m['data'][b'L$links\0\0\0\0\0'] = (b'', b''.join(
+            struct.pack('<iiih', k, ids[l.src], -1 if l.dst in spec.ARCHETYPE_TARGETS else ids[l.dst],
+                        rels.index(l.rel) + 1) for k, l in enumerate(links)))
+        orig = gen.mis.read
+        try:
+            gen.mis.read = lambda path: m
+            self.assertEqual(gen.check('x', 1, ['W']), [])
+            flow = next(o for o in named if o.name == 'flow_pool')
+            old = flow.props
+            flow.props = [('FlowGroup', 2)]
+            try:
+                self.assertEqual(len(gen.check('x', 1, ['W'])), 1)
+            finally:
+                flow.props = old
+            light = next(o for o in named if o.pos and not o.name.startswith('light_'))   # lights are made anew
+            oldpos = light.pos
+            light.pos = (oldpos[0] + 1, oldpos[1], oldpos[2])
+            try:
+                self.assertEqual(len(gen.check('x', 1, ['W'])), 1)
+            finally:
+                light.pos = oldpos
+            pool = next(b for b in brushes if b.kind == 'water')
+            m['data'][b'BRLIST\0\0\0\0\0\0'] = (b'', b''.join(gen.brush_records(
+                [b for b in brushes if b is not pool] + [pool], {t: 1 for t in spec.TEX.values()})))
+            self.assertGreater(len(gen.check('x', 1, ['W'])), 1)          # brushes out of order
+        finally:
+            gen.mis.read = orig
+
+    def test_extra_and_padding_brushes(self):
+        _, brushes, _, _, _ = gen.layout(gen.select(['C'])[1])
+        tx = {t: 1 for t in spec.TEX.values()}
+        room = bytearray(mis.brush(len(brushes) + 1, -5, (0, 0, 0), (1, 1, 1)))
+        pad = bytes(76 * 3)
+        m = {'data': {b'BRLIST\0\0\0\0\0\0': (b'', b''.join(gen.brush_records(brushes, tx)) + bytes(room) + pad)}}
+        self.assertEqual(gen.check_brushes(m, brushes), [])            # a room brush and zero padding are fine
+        self.assertEqual(len(mis.brush_list(m)), len(brushes) + 1)
+        # the spec lost its last brush, the old FM still has it: flagged
+        self.assertEqual(len(gen.check_brushes(m, brushes[:-1])), 1)
+
+
 class Judge(unittest.TestCase):
     """tools/qa/testmap.py's verdicts on made-up telemetry rows (t ms, x, y, z)."""
     @classmethod
@@ -259,11 +390,19 @@ class Judge(unittest.TestCase):
         self.assertTrue(self.tm.judge(p, rows([-72 + 0.1 * k for k in range(120)] + [-60] * 30,
                                               [3.96] * 120 + [3.0] * 30), '', '')[0])
 
-    def lava(self, damage_fix, n, z=-1.0):
+    def lava(self, damage_fix, n, z=-1.0, died=None, sim=True, z_late=None, dead_mode=True):
+        """10 s in the lava (rows every 100 ms, with the sim time); died: the death heartbeat (mode 7) at 2 s, then
+        the body bobs up above the surface (z 0.8, Observed) and the sim time stops."""
         p = {'pos': (68, -68, -1), 'expect': 'lava', 'surface_z': 0.0}
-        rows = [(0, 68, -68, z), (1000, 68, -68, z)]
+        died = damage_fix == '1' if died is None else died
+        bob = died and dead_mode
+        rows = [(100 * k, 68, -68, 0.8 if bob and 20 <= k < 25 else z if z_late is None or k < 50 else z_late,
+                 min(k, 30) * 100 if died else k * 100) for k in range(100)]
+        modes = [(0, 0), (100, 2)] + ([(2000, 7)] if died and dead_mode else [])
+        if not sim:
+            rows = [r[:4] for r in rows]
         return self.tm.judge(p, rows, 'x', 'x' + 'damage_fix: local-only damage to obj 1 from obj 2\n' * n,
-                             damage_fix)[0]
+                             damage_fix, modes=modes)[0]
 
     def test_lava_against_damage_fix(self):
         self.assertTrue(self.lava('1', 2))
@@ -272,6 +411,128 @@ class Judge(unittest.TestCase):
         self.assertFalse(self.lava('0', 1))
         self.assertFalse(self.lava(None, 0))
         self.assertFalse(self.lava('1', 2, z=3.0))     # not in the lava
+        self.assertFalse(self.lava('0', 0, z_late=3.0))   # left the lava halfway: not in it for the whole wait
+        # left the lava for a moment and came back: still a FAIL (every row counts, not only the last)
+        p = {'pos': (68, -68, -1), 'expect': 'lava', 'surface_z': 0.0}
+        rows = [(100 * k, 68, -68, 3.0 if 40 <= k < 45 else -1.0, 100 * k) for k in range(100)]
+        self.assertFalse(self.tm.judge(p, rows, '', '', '0', modes=[(0, 2)])[0])
+
+    def test_lava_needs_death_with_1_and_life_with_0(self):
+        # review T3: with damage_fix=0 the hook is not installed, so "0 lines" can't fail; the sim time can
+        self.assertFalse(self.lava('0', 0, died=True))   # the lava hurt with the fix off: the player died
+        self.assertFalse(self.lava('1', 2, died=False))  # lines, but the player lived
+        self.assertFalse(self.lava('0', 0, sim=False))   # no sim time: can't tell
+        self.assertTrue(self.lava('1', 2, sim=False))    # the death heartbeat alone says it
+        self.assertFalse(self.lava('1', 2, sim=False, dead_mode=False))
+        self.assertTrue(self.lava('1', 2, dead_mode=False))           # the stopped sim time alone says it
+        self.assertFalse(self.lava('0', 0, died=True, dead_mode=False))
+        self.assertFalse(self.lava('1', 2, z_late=3.0, died=False))  # left the lava, no death
+        # the bob above the surface after the death heartbeat doesn't count; before it, it would
+        self.assertTrue(self.lava('1', 2))
+
+    def swim(self, z, modes):
+        p = {'pos': (64, 0, -6), 'expect': 'swim', 'surface_z': -1.0}
+        rows = [(100 * k, 64, 0, z) for k in range(40)]
+        return self.tm.judge(p, rows, '', '', modes=[(100 * k, m) for k, m in enumerate(modes)])
+
+    def test_swim_needs_the_swim_mode(self):
+        # review T2: a dry basin floor (z -9) passed "z below the surface"
+        self.assertTrue(self.swim(-6, [0, 2, 2])[0])     # Observed in the pool: 0 (the state before), then 2
+        self.assertFalse(self.swim(-9, [0, 0])[0])       # standing on a dry floor
+        self.assertFalse(self.swim(-9, [])[0])           # no heartbeat after the place
+        self.assertFalse(self.swim(-6, [2, 0])[0])       # swam, then stood (last mode counts)
+        self.assertFalse(self.swim(0.5, [2])[0])         # above the surface
+        self.assertIn('mode 2', self.swim(-6, [2])[1])
+
+    def gate(self, ys, at, cross):
+        p = {'pos': (14, 24, 3), 'expect': 'gate', 'axis': 1, 'at': at, 'cross': cross}
+        return self.tm.judge(p, [(100 * k, 14, y, 3) for k, y in enumerate(ys)], '', '')[0]
+
+    def test_stay_short_needs_a_push(self):
+        # review T6: a bot that never moved passed "stay short"
+        self.assertFalse(self.gate([24] * 40, 35.0, False))                       # never moved
+        self.assertTrue(self.gate([24 + 0.3 * k for k in range(30)] + [32.67] * 10, 35.0, False))   # Observed: 32.67
+        self.assertFalse(self.gate([24 + 0.3 * k for k in range(40)], 35.0, False))                 # crossed (35.7)
+        self.assertFalse(self.gate([24 + 0.1 * k for k in range(40)], 35.0, False))                 # 27.9: too far
+        self.assertTrue(self.gate([24 + 0.6 * k for k in range(40)], 42.0, True))
+        self.assertFalse(self.gate([24] * 40, 42.0, True))
+        # the same rule walking west (the crawlspace: x decreasing toward -96.5)
+        p = {'pos': (-92, 0, 3), 'expect': 'gate', 'axis': 0, 'at': -96.5, 'cross': False}
+        self.assertTrue(self.tm.judge(p, [(100 * k, -92 - 0.2 * min(k, 14), 0, 3) for k in range(40)], '', '')[0])
+        self.assertFalse(self.tm.judge(p, [(100 * k, -92, 0, 3) for k in range(40)], '', '')[0])
+
+    def test_must_not_climb_needs_a_jump(self):
+        p = {'pos': (24, 81, 3), 'expect': 'climb', 'rise': 0}
+        rows = lambda zs: [(100 * k, 24, 81, z) for k, z in enumerate(zs)]
+        self.assertFalse(self.tm.judge(p, rows([3.0] * 30), '', '')[0])                    # never jumped
+        self.assertTrue(self.tm.judge(p, rows([3.0, 4.0, 5.33, 4.0, 3.01] + [3.01] * 20), '', '')[0])  # Observed 5.33
+        self.assertFalse(self.tm.judge(p, rows([3.0, 5.0, 8.0, 13.0] + [13.0] * 20), '', '')[0])       # climbed
+        self.assertFalse(self.tm.judge(p, rows([3.0, 3.5, 3.0] + [3.0] * 20), '', '')[0])               # a bump
+
+    def test_spec_gates_cant_pass_without_moving(self):
+        # every "stay short" gate starts farther than NEAR from it, every "must not climb" needs PUSH_PEAK: a bot that
+        # stays where it was placed FAILs them all
+        n = 0
+        for z in spec.ZONES + [spec.MISSION2]:
+            for p in z.places:
+                if p.expect == 'gate' and not p.args['cross']:
+                    n += 1
+                    self.assertGreater(abs(p.args['at'] - p.pos[p.args['axis']]), self.tm.NEAR, p.label)
+                    still = {'pos': p.pos, 'expect': 'gate', **p.args}
+                    self.assertFalse(self.tm.judge(still, [(100 * k, *p.pos) for k in range(40)], '', '')[0])
+                if p.expect == 'climb' and p.args['rise'] == 0:
+                    n += 1
+                    still = {'pos': p.pos, 'expect': 'climb', **p.args}
+                    self.assertFalse(self.tm.judge(still, [(100 * k, *p.pos) for k in range(40)], '', '')[0])
+        self.assertEqual(n, 3)       # the closed door, the standing crawl, the 10 ledge
+
+    def test_select_targets(self):
+        zones = gen.zones_json(gen.select(None))
+        todo, problem = self.tm.select_targets(zones[1], 'D,SF', False)
+        self.assertIsNone(problem)
+        self.assertEqual({z['key'] for z, _, _ in todo}, {'D', 'SF'})
+        self.assertEqual([p['expect'] for _, _, p in todo][-2:], ['fall', 'fall'])     # falls run last
+        self.assertIn('unknown', self.tm.select_targets(zones[1], 'D,Q', False)[1])      # review T4
+        self.assertIn('no lava targets', self.tm.select_targets(zones[1], 'D', True)[1])  # review T4: was ALL PASS
+        self.assertIn('unknown', self.tm.select_targets(zones[2], 'V', True)[1])
+        self.assertEqual(len(self.tm.select_targets(zones[1], None, True)[0]), 1)
+        self.assertEqual([p['expect'] for _, _, p in self.tm.select_targets(zones[1], '', False)[0]][-1], 'exit')
+
+    def test_modes_in(self):
+        lines = ['M,1,5,qa place 64 0 -6', 'S,2,5,50,10,64,0,-1,0000,0', 'L,3,5,50,64,0,-6',
+                 'S,4,6,50,11,64,0,-6,0000,2', 'M,5,7,qa status', 'S,6,7,50,12,64,0,-6,0000,0']
+        self.assertEqual(self.tm.modes_in(lines, 'qa place 64 0 -6'), [(2.0, 0), (4.0, 2)])
+        self.assertEqual(self.tm.modes_in(lines, 'qa nothing'), [])
+
+    def test_telemetry_timeout_fails_the_target(self):
+        # review T8: after a timeout the script judged whatever rows were there
+        tm = self.tm
+        class Stub:
+            TEST = tempfile.mkdtemp()
+            @staticmethod
+            def qa(lane, cmds):
+                pass
+        tel = os.path.join(Stub.TEST, 'tel.csv')
+        with open(tel, 'w') as f:
+            f.write('M,1,5,qa place 1 2 3\nL,2,5,20,1,2,3\n')      # no mark, no status row: never complete
+        old = tm.lanes, tm.SYNC_S
+        tm.lanes, tm.SYNC_S = Stub, 0.3
+        try:
+            self.addCleanup(shutil.rmtree, Stub.TEST, True)
+            with self.assertRaises(tm.TelemetryTimeout):
+                tm.batch('host', ['place 1 2 3'], tel)
+            orig = tm._run_one
+            def boom(*a):
+                raise tm.TelemetryTimeout('telemetry: never arrived')
+            tm._run_one = boom
+            try:
+                r = tm.run_one(None, {'key': 'D'}, 0, {'expect': 'stand', 'label': 'x', 'pos': (0, 0, 3)}, tel, tel)
+            finally:
+                tm._run_one = orig
+            self.assertFalse(r['ok'])
+            self.assertIn('telemetry', r['why'])
+        finally:
+            tm.lanes, tm.SYNC_S = old
 
     def test_frozen(self):
         self.assertTrue(self.tm.frozen([(100 * k, 0, 0, 3, 500) for k in range(20)]))

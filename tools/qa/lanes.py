@@ -11,14 +11,22 @@
                                                                      (the same in steps: host_lobby host, join client1..., start host)
   python3 -I lanes.py check_unlocked                                 fail if the Windows session is locked
   python3 -I lanes.py kill                                           stop the games started from the lanes
+  python3 -I lanes.py meta host client1 [out.json]                   lane, mode, ini, DLL and FM SHA-256 (JSON)
+
+setup first moves each lane's evidence of the previous run (T2MPFix.log, T2MPFix_tel.csv, crash.dmp, qa_status.txt)
+into tools/qa/results/lanes/<time>_<lane>/ with a meta.json (see meta()), so no attempt's evidence is lost; KEEP=0
+deletes it instead, as before.
 """
-import os, re, shutil, subprocess, sys, time
+import hashlib, json, os, re, shutil, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TEST = os.environ.get('T2_TEST_DIR')   # Windows folder with the lanes, as a WSL path
 if not TEST:
     sys.exit('set T2_TEST_DIR to the Windows folder that holds the test lanes, as a WSL path')
-WIN_TEST = subprocess.run(['wslpath', '-w', TEST], capture_output=True, text=True).stdout.strip()
+try:
+    WIN_TEST = subprocess.run(['wslpath', '-w', TEST], capture_output=True, text=True).stdout.strip()
+except OSError:                            # not WSL (the offline tests in CI): only the file helpers work
+    WIN_TEST = ''
 PLACE = {'host': (0, 0), 'client1': (1020, 0), 'client2': (0, 640), 'client3': (1020, 640)}
 MODES = {'stock': (0, 0, 0), 'fixed': (1, 1, 1), 'send_only': (1, 0, 0), 'recv_only': (0, 1, 0), 'steer_only': (0, 0, 1)}  # send, recv, steer
 
@@ -63,6 +71,131 @@ def fm_config(d, name):
         shutil.copytree(src, f'{d}/FMs/{name}')
 
 
+EVIDENCE = ('T2MPFix_tel.csv', 'T2MPFix.log', 'crash.dmp', 'qa_status.txt')
+RESULTS = os.path.join(ROOT, 'tools', 'qa', 'results')
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def tree_sha256(d):
+    """One SHA-256 for a folder: over the sorted relative paths (with / separators) and each file's SHA-256."""
+    h = hashlib.sha256()
+    for top, dirs, files in sorted(os.walk(d)):
+        dirs.sort()
+        for fn in sorted(files):
+            p = os.path.join(top, fn)
+            h.update(f'{os.path.relpath(p, d).replace(os.sep, "/")}\0{sha256(p)}\n'.encode())
+    return h.hexdigest()
+
+
+def fm_sha256(d):
+    """(hash, extra files) identifying an FM folder by the build's own files: the files its SHA256SUMS lists (build.sh
+    writes it), each by its real content, plus SHA256SUMS itself. The game writes files into the lane's FM folder
+    while it runs (session-2 check: two runs of one build gave two folder hashes), so files SHA256SUMS doesn't list
+    are returned as extras, not hashed. Without SHA256SUMS: tree_sha256 of the whole folder, no extras."""
+    sums = os.path.join(d, 'SHA256SUMS')
+    if not os.path.isfile(sums):
+        return tree_sha256(d), []
+    listed = sorted({line.split(None, 1)[1].strip().removeprefix('./') for line in open(sums) if line.strip()})
+    h = hashlib.sha256(f'SHA256SUMS\0{sha256(sums)}\n'.encode())
+    for rel in listed:
+        p = os.path.join(d, *rel.split('/'))
+        h.update(f'{rel}\0{sha256(p) if os.path.isfile(p) else "missing"}\n'.encode())
+    extra = sorted(os.path.relpath(os.path.join(top, fn), d).replace(os.sep, '/')
+                   for top, _, files in os.walk(d) for fn in files)
+    extra = [e for e in extra if e != 'SHA256SUMS' and e not in listed]
+    return h.hexdigest(), extra
+
+
+def read_ini(path):
+    out = {}
+    if os.path.exists(path):
+        for line in open(path, errors='replace'):
+            k, eq, v = line.strip().partition('=')
+            if eq and not k.startswith(('[', ';')):
+                out[k.strip()] = v.strip()
+    return out
+
+
+def mode_of(ini):
+    """The setup mode whose send/recv/steer flags the ini holds; 'custom' for another mix (e.g. STEER=0 on fixed)."""
+    flags = tuple(int(ini.get(k, '0') or 0) for k in ('send_fix', 'recv_fix', 'steer_fix'))
+    return next((m for m, f in MODES.items() if f == flags), 'custom')
+
+
+def fm_active(d):
+    """The FM name cam_mod.ini starts (an uncommented `fm <name>` line), or None."""
+    ini = f'{d}/cam_mod.ini'
+    if not os.path.exists(ini):
+        return None
+    for line in open(ini, encoding='latin-1'):
+        m = re.fullmatch(r'fm ([^ ;]+)', line.strip())
+        if m:
+            return m.group(1)
+    return None
+
+
+def git_describe():
+    try:
+        return subprocess.run(['git', '-C', ROOT, 'describe', '--always', '--dirty'], capture_output=True,
+                              text=True).stdout.strip() or None
+    except OSError:
+        return None
+
+
+def lane_info(lane):
+    """What the lane runs now: mode (from T2MPFix.ini), the ini keys, the DLL's SHA-256, the active FM and the
+    fm_sha256() of its folder in the lane (with the extra files the game wrote there), the repo commit, the time."""
+    d = f'{TEST}/{lane}'
+    ini = read_ini(f'{d}/T2MPFix.ini')
+    fm = fm_active(d)
+    fm_dir = f'{d}/FMs/{fm}' if fm else None
+    fm_hash, fm_extra = fm_sha256(fm_dir) if fm_dir and os.path.isdir(fm_dir) else (None, None)
+    return {'lane': lane, 'mode': mode_of(ini) if ini else None, 'ini': ini,
+            'dll_sha256': sha256(f'{d}/dinput.dll') if os.path.exists(f'{d}/dinput.dll') else None,
+            'fm': fm, 'fm_sha256': fm_hash, 'fm_extra_files': fm_extra,
+            'repo': git_describe(), 'time': time.strftime('%Y-%m-%d %H:%M:%S')}
+
+
+def meta(*args):
+    """CLI: {lane: lane_info(lane)} as JSON, written to the last argument if it ends in .json, else printed."""
+    out_path = args[-1] if args and args[-1].endswith('.json') else None
+    out = {lane: lane_info(lane) for lane in args if lane != out_path}
+    text = json.dumps(out, indent=1)
+    if out_path:
+        with open(out_path, 'w') as f:
+            f.write(text + '\n')
+    else:
+        print(text)
+    return True
+
+
+def keep_evidence(lane):
+    """Move the lane's evidence of the last run into results/lanes/<time>_<lane>/ (with meta.json, written before
+    setup changes the lane). Returns the folder, or None if there was nothing to keep."""
+    d = f'{TEST}/{lane}'
+    found = [fn for fn in EVIDENCE if os.path.exists(f'{d}/{fn}')]
+    if not any(fn != 'qa_status.txt' for fn in found):
+        return None
+    stamp = time.strftime('%Y%m%d_%H%M%S', time.localtime(max(os.path.getmtime(f'{d}/{fn}') for fn in found)))
+    dest = os.path.join(RESULTS, 'lanes', f'{stamp}_{lane}')
+    k = 1
+    while os.path.exists(dest):
+        k += 1
+        dest = os.path.join(RESULTS, 'lanes', f'{stamp}_{lane}_{k}')
+    os.makedirs(dest)
+    meta(lane, os.path.join(dest, 'meta.json'))   # before setup changes the lane
+    for fn in found:
+        shutil.move(f'{d}/{fn}', os.path.join(dest, fn))
+    return dest
+
+
 def setup(mode, *lane_bots):
     """lane_bots: "lane:bot" or "lane:bot:mode" (per-lane mode override, e.g. a player without the send fix)."""
     for tool in ('place.ps1', 'shot.ps1', 'input.ps1', 'unfocus.ps1'):
@@ -72,6 +205,10 @@ def setup(mode, *lane_bots):
         sf, rf, st = MODES[lm[0] if lm else mode]
         st = os.environ.get('STEER', st)
         d = f'{TEST}/{lane}'
+        if os.environ.get('KEEP', '1') != '0':
+            kept = keep_evidence(lane)
+            if kept:
+                print(f'{lane}: kept the last run\'s evidence in {os.path.relpath(kept, ROOT)}')
         shutil.copy(f'{ROOT}/mod/build/dinput.dll', f'{d}/dinput.dll')
         shutil.copy(f'{ROOT}/tools/qa/bots/{bot}.txt', f'{d}/bot_{lane}.txt')
         with open(f'{d}/T2MPFix.ini', 'w') as f:

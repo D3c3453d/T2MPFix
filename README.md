@@ -176,6 +176,9 @@ check it and publish it.
 - `make -C mod test`: unit tests for the interpolation, the damage rule and the hook selection (host gcc).
 - `python3 -I tools/qa/test_analyze.py`: self-test of the analyzer (path deviation, freeze, sink/float offset, lag,
   rest error, mark windows, heartbeat matching and ghost choice).
+- `python3 -I tools/qa/test_lanes.py`: the lane helpers (evidence keeping, run metadata, FM hash); no game needed.
+- `python3 -I tools/testmap/test_testmap.py`: the test FM's spec and generator, `gen.py --check`, and the judges of
+  `tools/qa/testmap.py` on made-up telemetry (set `TESTMAP_TEMPLATE` to also test a generation).
 - `tools/qa/lava.sh <0|1>`: `damage_fix` on Soulforge's lava (host alone, needs the host lane; the QA command
   `place x y z` puts the player in the lava, telemetry confirms it).
 - `tools/qa/regress.sh`: the A/B table above, with real games on one Windows PC driven from WSL
@@ -185,12 +188,16 @@ check it and publish it.
   must be set: a folder on a Windows drive, as a WSL path, e.g. `/mnt/c/thief_coop_test`). The DLL's QA mode
   (`[qa]` in the ini, see `mod/src/qa.c`) drives the menus and the bots; the game windows must not be the
   foreground window while it runs.
-- `tools/qa/testmap.sh`: the test FM (one zone per feature: doors, stairs, drops, mantling, crawlspace, ladder,
-  rope, pool, lava, lifts, a moving platform, a teleport, AI, items, a mission change) on the host lane (~10 min):
-  offline tests, a build check, every target of `tools/qa/testmap.py`, mission 1 → 2 → campaign end, lava with
-  `damage_fix` 0 and 1. Build the FM first with `tools/testmap/build.sh` (DromEd 1.29 in a `dromed` lane: see the
-  header of `build.sh` and the "Test missions" sections of [docs/NOTES.md](docs/NOTES.md)); the built missions stay
-  outside this repo. Coordinates and expectations: [docs/TESTMAP.md](docs/TESTMAP.md).
+- `tools/qa/testmap.sh`: the test FM (one zone per feature: doors, stairs, drops, mantling, crawlspace, ladder, rope,
+  pool, lava, lifts, a moving platform, a teleport, AI, items, a mission change) on the host lane (~10 min): offline
+  tests, a build check, every target of `tools/qa/testmap.py`, mission 1 → 2 → campaign end, lava with `damage_fix` 0
+  (the player must live) and 1 (the player must die). Swimming is judged by the player's heartbeat mode, "stay short"
+  targets need the bot to reach the obstacle, and a missing batch of telemetry fails the target. Every result JSON
+  records the lane, mode, `dinput.dll` and FM SHA-256 (`lanes.py meta`), and `lanes.py setup` keeps the previous run's
+  log, telemetry and crash dump in `tools/qa/results/lanes/`. Build the FM first with `tools/testmap/build.sh` (DromEd
+  1.29 in a `dromed` lane: see the header of `build.sh` and the "Test missions" sections of
+  [docs/NOTES.md](docs/NOTES.md)); the built missions stay outside this repo. Coordinates and expectations:
+  [docs/TESTMAP.md](docs/TESTMAP.md).
 - `tools/decompile.sh <Thief2MP.exe>` (after `tools/fetch_tools.sh ghidra`): the Ghidra decompile the
   addresses in `mod/src/engine.h` come from. Keep its output local.
 
