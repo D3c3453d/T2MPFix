@@ -4,20 +4,21 @@
  * a velocity, colliding with the world on the way, and only teleports past 12 units: avatars stick on door
  * frames, float, sink or lag. This half buffers the received states (interp.c), writes the interpolated state
  * into the ghost's prediction and sets the force-warp flag, so the stock steer code places the avatar there.
- * It only acts on players whose heartbeat rate proves they run send_fix; others keep stock steering. */
+ * It only acts on players whose seq rate proves they run send_fix (sender_class.h); others keep stock steering. */
 #include <windows.h>
 #include <string.h>
 #include "engine.h"
 #include "interp.h"
+#include "sender_class.h"
 #include "common.h"
 #include "fixes.h"
 
 static interp_cfg_t ic;
-static unsigned fallbacks;
+static unsigned fallbacks, to_fast, to_slow, resets;
 
 typedef struct {
     int obj;
-    int fast;            /* sender proven to run send_fix (high heartbeat rate while moving) */
+    sender_class_t cls;  /* .fast: the sender's stream is send_fix's (sender_class.h) */
     interp_t buf;
 } rstate_t;
 
@@ -36,25 +37,29 @@ static rstate_t *rstate(int obj)
     return free_;
 }
 
-/* A player without send_fix sends ~1.3 heartbeats/s while moving, one with it ~16/s (14+ even with 10% loss
- * and heavy jitter; stock bursts on state changes but never beats its 100 ms minimum interval). Interpolating the
- * sparse stock stream would cut corners, so keep stock behaviour for that player. Decide on the rate over the
- * last 1.5 s of buffered snapshots while the player moves. */
-static void classify_sender(rstate_t *st, double now)
+/* A player without send_fix sends ~1.3 heartbeats/s while moving, one with it 11-20/s depending on its frame rate.
+ * Interpolating the sparse stock stream would cut corners, so keep stock behaviour for that player. The class comes
+ * from the sender's seq rate (sender_class.h); a line in the log when it flips. */
+static void classify_sender(rstate_t *st, uint8_t *rg, double now)
 {
-    interp_t *b = &st->buf;
-    if (b->count < 2) return;
-    const snap_t *last = &b->s[(b->head + b->count - 1) % INTERP_SLOTS];
-    if (len3(last->vel) < 1.0f) return;                     /* standing still: no evidence either way */
-    int n = 0;
-    double oldest = now;
-    for (int i = 0; i < b->count; i++) {
-        const snap_t *x = &b->s[(b->head + i) % INTERP_SLOTS];
-        if (x->t_ms >= now - 1500) n++;
-        if (x->t_ms < oldest) oldest = x->t_ms;
+    uint16_t seq = FLD(rg, RG_SEQ, uint16_t);
+    int moving = len3((float *)(rg + RG_INFO + HB_VEL)) >= 1.0f;
+    switch (sc_update(&st->cls, now, seq, moving)) {
+    case SC_TO_FAST:
+        to_fast++;
+        logf_("recv_fix: player %d fast (%.1f sends/s over %.0f ms, seq %u)", st->obj, st->cls.rate_hz,
+              st->cls.span_ms, seq);
+        break;
+    case SC_TO_SLOW:
+        to_slow++;
+        logf_("recv_fix: player %d slow (%.1f sends/s over %.0f ms moving, seq %u)", st->obj, st->cls.rate_hz,
+              st->cls.span_ms, seq);
+        break;
+    case SC_RESET:
+        resets++;
+        logf_("recv_fix: player %d new ghost (seq %u), slow until proven", st->obj, seq);
+        break;
     }
-    if (n >= 18) st->fast = 1;   /* >= 12/s: stock can't reach this (100 ms minimum interval for players) */
-    else if (oldest <= now - 1500 && n <= 4) st->fast = 0;    /* <= 2.7/s with 1.5 s of history */
 }
 
 static void pre(uint8_t *rg, double now, int new_hb, steer_info_t *si)
@@ -68,10 +73,10 @@ static void pre(uint8_t *rg, double now, int new_hb, steer_info_t *si)
         s.heading = FLD(rg, RG_INFO + HB_HEADING, uint16_t);
         s.relobj = FLD(rg, RG_RELOBJ, int32_t);
         interp_push(&st->buf, &ic, &s);
-        classify_sender(st, now);
+        classify_sender(st, rg, now);
     }
     interp_out_t o;
-    if (st->fast && interp_sample(&st->buf, &ic, now, &o) && o.relobj == FLD(rg, RG_RELOBJ, int32_t)) {
+    if (st->cls.fast && interp_sample(&st->buf, &ic, now, &o) && o.relobj == FLD(rg, RG_RELOBJ, int32_t)) {
         memcpy(rg + RG_PRED + HB_POS, o.pos, 12);
         memcpy(rg + RG_PRED + HB_VEL, o.vel, 12);
         FLD(rg, RG_PRED + HB_HEADING, uint16_t) = o.heading;
@@ -118,6 +123,10 @@ static const char *init(const char *ini)
     return NULL;
 }
 
-static void exit_(void) { logf_("recv_fix: placement fallbacks %u", fallbacks); }
+static void exit_(void)
+{
+    logf_("recv_fix: placement fallbacks %u; senders classified fast %u, slow %u, reset %u", fallbacks, to_fast,
+          to_slow, resets);
+}
 
 const fix_t fix_recv = { "recv_fix", init, NULL, exit_ };

@@ -51,7 +51,10 @@ the way), and only snaps it into place when it is 12 units off. The fix has two 
 | `delay_min_ms` / `delay_max_ms` | 60 / 300 | receiving | Bounds for the display delay (it adapts to your connection's jitter) |
 
 The halves can be switched independently, but only work together. `recv_fix` only interpolates a player
-whose heartbeat rate proves they run `send_fix`; anyone else keeps the stock steering (see fix 2). `send_fix`
+whose send rate proves they run `send_fix` (counted from the heartbeats' sequence numbers, so lost packets don't
+hide it; about half a second of sending is enough, standing on a moving lift included); anyone else keeps the stock
+steering (see fix 2). A sender below about 23 frames per second sends too slowly to be told apart from stock and
+keeps stock steering. `send_fix`
 alone doesn't help either: a receiver without `recv_fix` gets ~16 updates a second instead of ~1.3, but its stock
 steering still lags and sticks (measured: no better than stock, see Results).
 
@@ -147,10 +150,10 @@ Each fix on its own, with every other fix off:
 
 - Elevators and moving platforms (tested on the test FM's lifts): positions are sent relative to the lift. Since
   v0.3 `send_fix` keeps sending while the lift moves (v0.3 fell back to the stock rate there), and once the
-  receiver interpolates, the avatar stays on its lift (within 0.001). The receiver starts interpolating only after
-  it has seen the sender move with a high heartbeat rate; a rider standing on a lift looks still in its heartbeats,
-  so that took up to 10 s on the lifts in our runs. Until then the avatar is steered as in stock: it drifts off a
-  vertical lift (up to ~10 units) and trails a platform by ~1 unit.
+  receiver interpolates, the avatar stays on its lift (within 0.001). Since the receiver recognises the sender by
+  its send rate (refine item 5), that happens within about 0.5 s of sending, also for a rider standing still on a
+  moving lift; in our lift runs every frame on the lifts was interpolated. Before, it took up to 10 s, and the
+  avatar drifted off a vertical lift (up to ~10 units) and trailed a platform by ~1 unit meanwhile.
 - Ladders, rope arrows and swimming: remote avatars measured on the test FM with all fixes, within 0.17 of the path
   (rope 0.56).
 - Not tested yet: mantling, saves/loads, mission changes with clients connected, a session over the Internet
@@ -180,8 +183,9 @@ check it and publish it.
 
 ## Tests
 
-- `make -C mod test`: unit tests for the interpolation, the damage rule, the hook selection and `send_fix`'s
-  decision with the lift speed (host gcc).
+- `make -C mod test`: unit tests for the interpolation, the damage rule, the hook selection, `send_fix`'s
+  decision with the lift speed, and `recv_fix`'s sender classification on simulated streams (frame rates, loss,
+  jitter, lifts, stock senders, sequence wrap and restarts) (host gcc).
 - `python3 -I tools/qa/test_analyze.py`: self-test of the analyzer (path deviation, freeze, sink/float offset, lag,
   rest error, mark windows, heartbeat matching and ghost choice, and on lifts the lift desync between the machines
   and the avatar's error in the lift's frame).
@@ -223,7 +227,8 @@ check it and publish it.
 | `mod/src/fixes.h` | the fix module interface and which ghost hooks are needed (unit tested) |
 | `mod/src/fix_send.c` | fix 1, sending half (`send_fix`): force a heartbeat every 50 ms while moving |
 | `mod/src/send_rule.h` | when `send_fix` forces a heartbeat, and the lift speed (no engine dependencies, unit tested) |
-| `mod/src/fix_recv.c` | fix 1, receiving half (`recv_fix`): sender classification, interpolated placement |
+| `mod/src/sender_class.h` | `recv_fix`'s sender classification from the heartbeat sequence numbers (no engine dependencies, unit tested) |
+| `mod/src/fix_recv.c` | fix 1, receiving half (`recv_fix`): interpolated placement, a log line when a sender's class changes |
 | `mod/src/fix_steer.c` | fix 2 (`steer_fix`): patch for the stock steering's uninitialized read |
 | `mod/src/fix_players.c` | fix 3 (`max_players`): player cap N+1 |
 | `mod/src/fix_damage.c` | fix 4 (`damage_fix`): damage filter hook |
