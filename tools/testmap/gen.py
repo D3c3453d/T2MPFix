@@ -89,13 +89,12 @@ def dml_objects(objects):
 
 
 def dml_links(links, post):
+    # Every link gets a block, empty without data: DromEd 1.29 swallows the statement after a bare `+Link` line
+    # (probably read as the optional LinkID), and the parse never recovers (Observed: all later links were lost).
     out = ['DML1', '']
     for l in links:
         dst = l.dst if isinstance(l.dst, int) else f'"{l.dst}"'
-        if l.fields:
-            out += [f'+Link "{l.src}" {dst} "{l.rel}"', '{'] + [f'\t"{k}" {fmt(v)}' for k, v in l.fields.items()] + ['}']
-        else:
-            out.append(f'+Link "{l.src}" {dst} "{l.rel}"')
+        out += [f'+Link "{l.src}" {dst} "{l.rel}"', '{'] + [f'\t"{k}" {fmt(v)}' for k, v in l.fields.items()] + ['}']
     out += [''] + list(post)
     return '\n'.join(out) + '\n'
 

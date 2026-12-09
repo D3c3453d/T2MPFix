@@ -179,6 +179,12 @@ class Output(unittest.TestCase):
         self.assertIn('+Link "a" "b" "TPath"\n{\n\t"Speed" 6.0\n}', links)
         self.assertTrue(links.rstrip().endswith('+QuestVar "x" = 1'))
 
+    def test_dml_link_without_data_has_a_block(self):
+        # DromEd 1.29 swallows the statement after a bare `+Link a b R` line (Observed 2026-12-09: the next link was
+        # lost, and a following data block derailed every later link), so every link gets a block, empty if need be.
+        links = gen.dml_links([spec.Link('a', 'b', 'TPathInit'), spec.Link('c', 'd', 'ControlDevice')], [])
+        self.assertIn('+Link "a" "b" "TPathInit"\n{\n}\n+Link "c" "d" "ControlDevice"\n{\n}', links)
+
     def test_build_cmd_order(self):
         rooms, brushes, *_ = gen.layout(gen.select(['H'])[1])
         cmd = gen.build_cmd(1, brushes).split('\n')
