@@ -10,6 +10,7 @@
   python3 -I lanes.py start_session host client1...                 host a game, clients join, start mission 1
                                                                      (the same in steps: host_lobby host, join client1..., start host)
   python3 -I lanes.py check_unlocked                                 fail if the Windows session is locked
+  python3 -I lanes.py quit_games client1 host                        quit normally (cmd quit_game), report the exit line
   python3 -I lanes.py kill                                           stop the games started from the lanes
   python3 -I lanes.py meta host client1 [out.json]                   lane, mode, ini, DLL and FM SHA-256 (JSON)
 
@@ -361,6 +362,44 @@ def lane_pids():
                           f"Get-Process Thief2MP -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -like '{WIN_TEST}\\*' }} | "
                           "Select-Object -ExpandProperty Id"], capture_output=True, text=True).stdout.split()
     return [int(p) for p in out]
+
+
+def exit_state(log):
+    """How the DLL's last exit went, from the text of a T2MPFix.log: 'process exit' (DLL_PROCESS_DETACH at process
+    exit, the safe case), 'UNSAFE' (unloaded by the exe's FreeLibrary while hooks lead into it), 'unloaded' (unloaded,
+    nothing hooked), 'exit' (an exit line from a DLL older than d87924d3, which doesn't say), None (no exit line: the
+    game was killed or crashed)."""
+    lines = [l for l in log.splitlines() if '] exit: ' in l]
+    if not lines:
+        return None
+    last = lines[-1]
+    for key, state in (('; process exit (', 'process exit'), ('; UNSAFE: ', 'UNSAFE'), ('; unloaded by ', 'unloaded')):
+        if key in last:
+            return state
+    return 'exit'
+
+
+def quit_games(*lanes_):
+    """Quit each lane's game normally (`cmd quit_game` over the QA channel), one after the other (clients before the
+    host), and wait up to 15 s for each process to end. Prints the DLL's exit_state per lane. Returns False if a game
+    was not running (it crashed or was killed before the quit), did not end by itself, or its exit wasn't
+    'process exit' (run kill() afterwards in any case)."""
+    ok = True
+    for lane in lanes_:
+        if pid_of(lane) is None:
+            print(f'{lane}: not running before the quit')
+            ok = False
+            continue
+        qa(lane, 'cmd quit_game', wait=False)
+        t0 = time.time()
+        while pid_of(lane) is not None and time.time() - t0 < 15:
+            time.sleep(0.3)
+        ended = pid_of(lane) is None
+        log = f'{TEST}/{lane}/T2MPFix.log'
+        state = exit_state(open(log, errors='replace').read()) if os.path.exists(log) else None
+        print(f'{lane}: {"quit" if ended else "still running"} after {time.time() - t0:.1f} s, exit line: {state}')
+        ok = ok and ended and state == 'process exit'
+    return ok
 
 
 def kill():

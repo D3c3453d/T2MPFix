@@ -26,6 +26,8 @@
 
 uintptr_t g_base;
 int g_hook_mask;
+int g_hooked;
+static int g_pinned;
 
 static const fix_t *const fixes[] = { &fix_send, &fix_recv, &fix_steer, &fix_players, &fix_damage };
 #define N_FIXES (int)(sizeof fixes / sizeof fixes[0])
@@ -190,8 +192,8 @@ static void bot_tick(void)
 }
 
 /* ---------- QA network impairment: delay, jitter and drop incoming ghost heartbeats ----------
- * The game's transport is DirectPlay (no plain socket imports), so instead of a UDP relay the
- * impairment sits in front of the stock heartbeat receiver. Both machines apply it, so each
+ * The game's transport is DirectPlay (the exe also imports 19 WS2_32 functions, use unknown, probably the global
+ * server), so instead of a UDP relay the impairment sits in front of the stock heartbeat receiver. Both machines apply it, so each
  * direction sees the configured one-way delay. Deterministic for a given seed. */
 
 typedef void(__cdecl *recv_hb_t)(int obj, int seq, int relobj, uint8_t *hb, int16_t *extra);
@@ -426,6 +428,7 @@ int hook(uintptr_t va, void *det, void **orig, const char *name)
     if (*orig) VirtualQuery(*orig, &mbi, sizeof mbi);
     logf_("hook %-14s %#x: %s, trampoline %p protect %#lx", name, (unsigned)va, MH_StatusToString(s), *orig,
           (unsigned long)mbi.Protect);
+    if (s == MH_OK) g_hooked++;
     return s == MH_OK;
 }
 
@@ -464,6 +467,19 @@ static void load_config(const char *ini, const char *dir)
     if (bot[0]) snprintf(cfg.bot, sizeof cfg.bot, "%s%s", dir, bot);
 }
 
+/* Keep this DLL loaded until the process ends. The exe FreeLibrary's dinput.dll in an atexit handler (0x78b950)
+ * while our hooks, the steer trampoline and the QA window subclass still lead here; pinned, that FreeLibrary is a
+ * no-op and DLL_PROCESS_DETACH comes only at process exit (see detach_note in fixes.h). */
+static void pin_self(void)
+{
+    HMODULE m;
+    g_pinned = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                  (LPCWSTR)(void *)pin_self, &m) != 0;
+    if (g_pinned) logf_("module pinned: stays loaded until the process exits");
+    else logf_("module pin failed (error %lu): the exe's FreeLibrary at exit will unload hooked code",
+               (unsigned long)GetLastError());
+}
+
 static void init(void)
 {
     char dir[MAX_PATH];
@@ -485,6 +501,7 @@ static void init(void)
     g_log = fopen(path, "w");
     logf_("T2MPFix 0.3 on Thief2MP 1.29, base %p; telemetry=%d qa=%d hooks=%d", (void *)g_base, cfg.telemetry,
           cfg.qa, g_hook_mask);
+    pin_self();
     if (MH_Initialize() != MH_OK) { logf_("MH_Initialize failed"); return; }
 
     /* Each fix decides on its own: a missing switch or a signature mismatch only turns that fix off. */
@@ -528,20 +545,25 @@ static void init(void)
     if (cfg.qa || any_tick) qa_init(dir, cfg.qa, any_tick);
 }
 
-static void shutdown_(void)
+/* DLL_PROCESS_DETACH. The files are closed and their pointers cleared first, so a hook that still runs afterwards
+ * (only possible at process exit, from another DLL's detach) finds no log or telemetry file instead of a closed one. */
+static void shutdown_(int process_exit)
 {
     if (!g_log) return;
     for (int i = 0; i < N_FIXES; i++)
         if (fix_on[i] && fixes[i]->exit) fixes[i]->exit();
-    logf_("exit: frames %u, netsim delayed %u dropped %u", g_frames, net_delayed, net_dropped);
-    if (g_tel) fclose(g_tel);
-    fclose(g_log);
+    logf_("exit: frames %u, netsim delayed %u dropped %u; %s (%d hooks, %s)", g_frames, net_delayed, net_dropped,
+          detach_note(process_exit, g_hooked), g_hooked, g_pinned ? "pinned" : "not pinned");
+    FILE *t = g_tel, *l = g_log;
+    g_tel = NULL;
+    g_log = NULL;
+    if (t) fclose(t);
+    fclose(l);
 }
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved)
 {
-    (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) { DisableThreadLibraryCalls(h); init(); }
-    else if (reason == DLL_PROCESS_DETACH) shutdown_();
+    else if (reason == DLL_PROCESS_DETACH) shutdown_(reserved != NULL);
     return TRUE;
 }

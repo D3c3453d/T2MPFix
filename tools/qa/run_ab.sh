@@ -2,8 +2,9 @@
 # A/B test: one moving player (bot), one observer; same session flow for every mode.
 #   run_ab.sh <seconds> <mode>...       modes: stock fixed send_only recv_only steer_only
 #   env: MOVER=host|client1 (default client1), BOT=<tools/qa/bots/ name> for the mover (default walker), NETSIM
-# Results: tools/qa/results/<stamp>_<mode>/{host,client1}_tel.csv, meta.json (lanes.py meta: mode, ini, DLL and FM
-# SHA-256 per lane) and summary.json (with that meta)
+# Results: tools/qa/results/<stamp>_<mode>/{host,client1}_tel.csv, {host,client1}_T2MPFix.log, meta.json (lanes.py
+# meta: mode, ini, DLL and FM SHA-256 per lane), summary.json (with that meta) and quit.txt (each run ends with a
+# normal quit, client1 then host: `lanes.py quit_games`)
 set -uo pipefail
 test=${T2_TEST_DIR:?set T2_TEST_DIR to the Windows folder that holds the test lanes, as a WSL path}
 cd "$(dirname "$0")"
@@ -34,6 +35,8 @@ import sys, time
 time.sleep(float(sys.argv[1]))
 EOF
   python3 -I lanes.py shot host "${stamp}_${mode}_host" >/dev/null
+  # a normal quit (quit_game), so the logs end with the fixes' exit counters and the DLL's exit line; kill leftovers
+  python3 -I lanes.py quit_games client1 host > "$out/quit.txt" || echo "$mode: normal quit FAILED: $(tr '\n' ' ' < "$out/quit.txt")"
   python3 -I lanes.py kill
   for l in host client1; do
     cp $test/$l/T2MPFix_tel.csv "$out/${l}_tel.csv"

@@ -7,6 +7,8 @@
 #     send_only: sender at T2MPFix rate, receiver keeps stock steering    hb/s >= 10, fixed_frames == 0
 #     recv_only: stock-rate sender is never interpolated                   hb/s < 3, fixed_frames == 0
 #   steer_only: the stock sender's avatar is pulled toward the prediction   path_dev_max < 4, fixed_frames == 0
+#   normal quit: every run_ab run ends with `cmd quit_game` on both games; each log's exit line must say "process
+#     exit" (the DLL stayed loaded until the process ended: no unload under live hooks, no crash at exit)
 set -uo pipefail
 test=${T2_TEST_DIR:?set T2_TEST_DIR to the Windows folder that holds the test lanes, as a WSL path}
 cd "$(dirname "$0")"
@@ -55,6 +57,21 @@ python3 -I lanes.py kill
 python3 -I analyze.py "$out/client1_tel.csv" "$out/host_tel.csv" --json "$out/summary.json" \
   --meta "$out/meta.json" >/dev/null
 check "mixed (mover without fix)" "$out/summary.json" "fixed_frames == 0 and path_dev_max < 4"
+python3 -I - "$marker" <<'EOF' || fail=1
+import glob, os, sys
+sys.path.insert(0, '.')
+import lanes
+t = os.path.getmtime(sys.argv[1])
+logs = sorted(p for p in glob.glob('results/*/*_T2MPFix.log') if os.path.getmtime(p) > t)
+bad = [(p, lanes.exit_state(open(p, errors='replace').read())) for p in logs]
+bad = [(p, s) for p, s in bad if s != 'process exit']
+runs = [p for p in glob.glob('results/*/summary.json') if os.path.getmtime(p) > t and '_mixed' not in p]
+ok = bool(logs) and not bad and len(logs) == 2 * len(runs)   # two logs per run_ab run; the mixed run copies none
+print(f"{'PASS' if ok else 'FAIL'} {'normal quit, DLL exit':28s} {len(logs) - len(bad)}/{len(logs)} logs end with 'process exit'"
+      f" ({len(runs)} runs)"
+      + ''.join(f'\n  {p}: {s}' for p, s in bad))
+sys.exit(0 if ok else 1)
+EOF
 crashes=$(find results -name '*_crash.dmp' -newer "$marker"); rm -f "$marker"
 [ -n "$crashes" ] && echo "CRASH: $crashes" && fail=1
 [ $fail = 0 ] && echo "ALL PASS" || echo "SOME FAILED"

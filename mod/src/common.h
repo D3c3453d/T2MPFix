@@ -13,6 +13,7 @@ void game_tick(void);
 int qa_local_player(void);
 extern FILE *g_tel;
 extern int g_hook_mask;                  /* [qa] hooks mask, HK_* in fixes.h */
+extern int g_hooked;                     /* entry points into this DLL: MinHook hooks enabled + window subclasses */
 
 /* Engine helpers */
 float *model_pos(int obj);               /* physics model position, NULL if none */

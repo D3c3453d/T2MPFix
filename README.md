@@ -145,6 +145,10 @@ Each fix on its own, with every other fix off:
 - `damage_fix=1`: on Soulforge (mission 15) the player dies in the lava; with `damage_fix=0` they stand in it at
   full health (`tools/qa/lava.sh`).
 - With all fixes off (and QA off), nothing is hooked or patched; the game runs as stock.
+- Quitting normally (the in-game menu's Quit, then the main menu's Quit, or the `quit_game` command), from a mission
+  or from the main menu, host and client, with the shipped settings and with QA on: the game exits by itself, no
+  crash. The exe unloads `dinput.dll` in an exit handler; T2MPFix pins itself, so it stays loaded (and its hooks
+  valid) until the process ends, and its log ends with `exit: …; process exit (…, pinned)`.
 
 ## Known issues
 
@@ -183,14 +187,16 @@ check it and publish it.
 
 ## Tests
 
-- `make -C mod test`: unit tests for the interpolation, the damage rule, the hook selection, `send_fix`'s
+- `make -C mod test`: unit tests for the interpolation, the damage rule, the hook selection (and what a DLL detach
+  means for the hooks), `send_fix`'s
   decision with the lift speed, and `recv_fix`'s sender classification on simulated streams (frame rates, loss,
   jitter, lifts, stock senders, sequence wrap and restarts) (host gcc).
 - `python3 -I tools/qa/test_analyze.py`: self-test of the analyzer (path deviation, freeze, sink/float offset, lag,
   rest error, mark windows, heartbeat matching and ghost choice, on lifts the lift desync between the machines
   and the avatar's error in the lift's frame, and the avatar's heading error and heartbeat-mode mismatch: crouch,
   swim, climb).
-- `python3 -I tools/qa/test_lanes.py`: the lane helpers (evidence keeping, run metadata, FM hash); no game needed.
+- `python3 -I tools/qa/test_lanes.py`: the lane helpers (evidence keeping, run metadata, FM hash, the DLL's exit
+  line); no game needed.
 - `python3 -I tools/testmap/test_testmap.py`: the test FM's spec and generator, `gen.py --check`, and the judges of
   `tools/qa/testmap.py` on made-up telemetry (set `TESTMAP_TEMPLATE` to also test a generation).
 - `tools/qa/lava.sh <0|1>`: `damage_fix` on Soulforge's lava (host alone, needs the host lane; the QA command
@@ -201,7 +207,8 @@ check it and publish it.
   `tools/make_lane.sh host` and `tools/make_lane.sh client1` (lanes go to `$T2_TEST_DIR`, which
   must be set: a folder on a Windows drive, as a WSL path, e.g. `/mnt/c/thief_coop_test`). The DLL's QA mode
   (`[qa]` in the ini, see `mod/src/qa.c`) drives the menus and the bots; the game windows must not be the
-  foreground window while it runs.
+  foreground window while it runs. Every run ends with a normal quit (`lanes.py quit_games`), and each game's log
+  must end with a `process exit` line (the DLL stayed loaded until the process ended).
 - `tools/qa/testmap.sh`: the test FM (one zone per feature: doors, stairs, drops, mantling, crawlspace, ladder, rope,
   pool, lava, lifts, a moving platform, a teleport, AI, items, a mission change) on the host lane (~10 min): offline
   tests, a build check, every target of `tools/qa/testmap.py`, mission 1 → 2 → campaign end, lava with `damage_fix` 0

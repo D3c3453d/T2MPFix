@@ -140,6 +140,7 @@ static BOOL WINAPI hk_peek(LPMSG m, HWND h, UINT a, UINT b, UINT r)
             game_tid = GetWindowThreadProcessId(game_wnd, NULL);
             if (qa_on) {
                 o_wndproc = (WNDPROC)SetWindowLongPtrA(game_wnd, GWLP_WNDPROC, (LONG_PTR)hk_wndproc);
+                if (o_wndproc) g_hooked++;
                 logf_("qa: game window %p subclassed", (void *)game_wnd);
             }
         }
@@ -156,5 +157,6 @@ void qa_init(const char *dir, int enabled, int need_tick)
     DeleteFileA(cmd_path);
     MH_STATUS s = MH_CreateHookApi(L"user32", "PeekMessageA", hk_peek, (void **)&o_peek);
     if (s == MH_OK) s = MH_EnableHook(MH_ALL_HOOKS);
+    if (s == MH_OK) g_hooked++;
     logf_("tick hook: %s%s%s", MH_StatusToString(s), need_tick ? ", fix ticks" : "", qa_on ? ", QA channel on" : "");
 }

@@ -44,3 +44,14 @@ static inline unsigned ghost_hooks_needed(int send_fix, int recv_fix, int teleme
     if (recv_fix) m |= HK_STEER;                                  /* the fix */
     return m;
 }
+
+/* What a DLL_PROCESS_DETACH means for our hooks (unit tested in tests/test_fixes.c). The exe frees dinput.dll in an
+ * atexit handler (0x78b950, registered at 0x789e60); without the pin (main.c pin_self) that unloads this DLL while
+ * the MinHook hooks and the QA window subclass still lead into it. At process exit (lpReserved != NULL) the other
+ * threads have ended; a hook may still run from a later DLL's detach (PeekMessageA is hooked in user32), but the
+ * pinned code stays mapped and finds the log and telemetry files cleared. */
+static inline const char *detach_note(int process_exit, int hooked)
+{
+    if (process_exit) return "process exit";
+    return hooked ? "UNSAFE: unloaded by FreeLibrary while hooks lead into it" : "unloaded by FreeLibrary, nothing hooked";
+}
