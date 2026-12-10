@@ -216,7 +216,7 @@ check it and publish it.
   targets need the bot to reach the obstacle, and a missing batch of telemetry fails the target. Every result JSON
   records the lane, mode, `dinput.dll` and FM SHA-256 (`lanes.py meta`), and `lanes.py setup` keeps the previous run's
   log, telemetry and crash dump in `tools/qa/results/lanes/`. Build the FM first with `tools/testmap/build.sh` (DromEd
-  1.29 in a `dromed` lane: see the header of `build.sh` and the "Test missions" sections of
+  1.29 in a `dromed` lane: see the header of `build.sh` and the "Test missions" results listed in
   [docs/NOTES.md](docs/NOTES.md)); the built missions stay outside this repo. Coordinates and expectations:
   [docs/TESTMAP.md](docs/TESTMAP.md).
 - `tools/qa/fm_remote.sh <mode>...`: a remote player's avatar on the test FM (host and client1 lanes, one game run per

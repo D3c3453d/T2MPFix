@@ -22,7 +22,7 @@ import os
 MUTANT = os.environ.get('TESTMAP_MUTANT', '')
 assert MUTANT in ('', 'dry_pool'), f'unknown TESTMAP_MUTANT {MUTANT!r}'
 
-# ---- the player (see docs/NOTES.md "Test missions": numbers marked there as Observed / Derived) ----------------------
+# ---- the player (see docs/results/2026-12-09-test-missions.md: numbers marked there as Observed / Derived) -----------
 # Observed in Thief2MP.exe 1.29 (0x548f10): 5 submodels at z +1.8 (head sphere r 1.2), -0.6 (body sphere r 1.2),
 # -2.2, -2.6, -3.0 (points; -3.0 = foot). Crouching lowers the head by 2.03 (pose table 0x88ce08; Derived).
 PLAYER = {

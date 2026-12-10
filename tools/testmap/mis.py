@@ -1,5 +1,5 @@
-"""Dark tagfile (.mis) read/write: replace the brush chunks of a DromEd-made template (layout: docs/NOTES.md,
-"Test missions from text sources")."""
+"""Dark tagfile (.mis) read/write: replace the brush chunks of a DromEd-made template (layout:
+docs/results/2026-12-08-test-missions-spike.md)."""
 import struct
 
 def read(path):
