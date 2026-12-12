@@ -33,6 +33,11 @@ Observed:
 - **The vertical lifts run nearly in phase** (desync p50 ≤ 0.17, max ≤ 0.34, shift 25–100 ms). **The platform runs
   325–450 ms apart** (desync ~0.7–1.0 at its ~2.1 u/s). Item 3's "0.85–2.0 s out of phase" was the avatar's track,
   which adds the trail below.
+  **Correction (2026-12-12):** those ranges hold for the four runs above only. Seven later runs (`20261209_152624` to
+  `20261209_233619_fm_fixed`, same numbers from today's analyze.py) widen them: vertical lifts (`tm_E_1`, `tm_E_2`)
+  desync p50 ≤ 0.19, max up to 0.466 (`20261209_153309_fm_fixed`, `tm_E_1`), shift 25–175 ms (175 on E1 in `153309`
+  and `183255`; E2 stays 25–50 ms, max ≤ 0.24); the platform (`tm_PT_0`) 325–625 ms apart (625 in `183547`), desync
+  p50 up to 1.30, max up to 1.47. One short (2.6 s) platform window outside `tm_PT_0` reads 275 ms (`233619`, as one in `140829_fm_stock`).
 - **The steering target is right on every lift** (target_dev_rel p95 ≤ 0.04): R.target holds the rider's relative
   height (4.87 = 3.46 + 1.41) for the whole ride. The heartbeat velocity is not what moves the avatar: the first
   heartbeat when a lift starts carries the lift's speed (vz 3.0 on E1, 4.0 on E2, flags 0x418), the next one 0.1 s
@@ -55,6 +60,11 @@ Observed:
   6750, p95 0.007, 0 frames > 1, 0 jumps; recv_fix extrapolated ~55 ms along a stale sideways velocity, mode 1, on a
   straight path, then snapped back; the fix code is unchanged, earlier runs 0.12–0.29). Run 2 ALL PASS: stock p95 6.78
   max 8.29; fixed 0.126, 0.129 (60±30/2 %), 0.214 (150±75/10 %); send_fix only 8.15; steer_fix only 3.90; mixed 3.04.
+  **Correction (2026-12-12):** not the extrapolation limit. That frame (t 34619352.862, `20261209_142656_fixed_client1_net150-75-10-7`)
+  is the run's only R row with `fallback` = 1, on an extrapolated frame (mode 1): recv_fix's placement fallback
+  (`post()` in `fix_recv.c`: ObjPosUpdate when the avatar is still > 0.5 off its target and relobj is 0) put the
+  avatar at x 74.52, 0.68 past the plane x 75.204 the sender was sliding along (its S rows: x stays 75.204 at velocity
+  x −7 to −11; Derived: a wall). The next frame it was back at 75.20. Without that frame the run's max is 0.260.
 - **recv_fix only now reads like stock: max 7.28 and 7.40** (2026-11-26: 2.99; 2026-12-09 morning: 3.02). That mode
   hooks the steer with steer_fix off, so the engine's unwritten stack floats (`0x553f07`) decide the branch, and the new
   telemetry code in `hk_steer` leaves other values there (Derived; the lesson below). Its bars (hb/s < 3, no
@@ -67,5 +77,6 @@ relobj change, or gravity being off for a remote avatar are candidates). Mode co
 path_dev_rel; plain path_dev stays valid where the desync is small (vertical lifts).
 
 Unknown: where the 0.91 u/s comes from and why it doesn't scale with the lift's speed; why E2 behaves with all zones
-run first; why the platform runs 325–450 ms apart and the vertical lifts don't.
+run first; why the platform runs 325–450 ms apart and the vertical lifts don't. (**Correction (2026-12-12):** 325–625 ms
+in later runs, see above.)
 

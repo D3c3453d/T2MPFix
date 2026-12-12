@@ -36,7 +36,7 @@ loss; never slow. The old rule: 6 slow flips per 60 s walker (one per stand), at
 9–28 s or never. 22 fps (11/s) is not recognised on localhost (a known limit: too close to stock's 10/s for the
 margin). Replayed over every stored receiver log (H rows, `tools/qa/results/2026*`): no stock, recv_only, steer_only or
 mixed sender ever fast; no send_fix sender ever slow; fast 0.41–0.70 s after the first heartbeat. An independent review
-(`local/` report) confirmed that; its findings: the "at most 10/s" claim ignored the mode-change bursts (a stock player
+confirmed that; its findings: the "at most 10/s" claim ignored the mode-change bursts (a stock player
 who turns all the time and jumps every 0.6–0.7 s passes the fast rule in simulation, the old rule too; the slow rule
 takes them back within ~2.5 s of walking straight: now a test), and 8 of 51 mutants survived (four tests added; the
 `0x8000` boundary is equivalent).
@@ -56,6 +56,10 @@ In game (Observed, DLL `8c1810c6…`, twin = the previous DLL `ee19faa3…` swap
 | sender capped at 25 fps (measured 24.3 fps, 12.2 sends/s) | `8c1810c6` | 6480/6480 | 0.005/0.187 | fast after 0.90 s |
 | | `ee19faa3` | 5977/6451 | 0.005/0.184 | 4 flips to stock |
 
+**Correction (2026-12-12):** the 20 % max 0.653 (t 2366148.628, `20261209_182757_fixed_client1_net150-75-20-7`) is that run's only frame
+with `fallback` = 1: recv_fix's placement fallback on an extrapolated frame (mode 1) put the avatar at x 74.55, 0.65 past
+the plane x 75.204 the sender was sliding along (velocity x −9.9), as for the 0.683 in "Lift telemetry". Without it the max is 0.225.
+
 The 25 fps sender: `framerate_cap 25.0` in the mover's `cam_ext.cfg` (NewDark: a software limiter that works with
 `single_display_mode`, which the lanes use; their value is 100). At 24.3 fps the old rule's 12/s bar is reached too
 (12.2/s); its miss here is the walk-start flips. Path_dev barely shows those stock seconds on the regress walker
@@ -70,7 +74,7 @@ The 25 fps sender: `framerate_cap 25.0` in the mover's `cam_ext.cfg` (NewDark: a
 | PT platform | `8c1810c6` run 1; 2 | 100 %; 100 % | 9 ms; 0 ms | 0.00/0.00 | 0.00/0.00 |
 | PT platform | `ee19faa3` twin; session 5 ×2 | 100 %; 71.2 %, 72.4 % | 8 ms; 6181, 5947 ms | 0.00/0.00; 1.03/1.05 | 0.00/0.00 |
 
-(Per-window numbers from `local/refine/lift_windows_item5.py`, R rows split by R.fixed; aim_err_rel and path_dev from
+(Per-window numbers from a helper script outside this repo, R rows split by R.fixed; aim_err_rel and path_dev from
 fm_table. Runs `tools/qa/results/20261209_183255_fm_fixed`, `183547_fm_fixed`, twin `183858_fm_fixed`; regress
 `20261209_180909…182536`; 20 % `182757_fixed_client1_net150-75-20-7`, twin `184407…`; 25 fps
 `183026_fixed_client1_fps25`, twin `184149_fixed_client1_fps25_twin_ee19faa3`.) In the twin the platform was fine

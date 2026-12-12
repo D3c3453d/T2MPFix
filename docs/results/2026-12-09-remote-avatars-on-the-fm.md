@@ -75,6 +75,7 @@ Derived:
   *Corrected by item 3b (next section): the platforms are 325–450 ms apart; the rest of that shift is the avatar
   trailing its target by ~1.04. The vertical lifts are in phase; their overshoot is the avatar drifting off its target
   on the receiver, not the heartbeat velocity.*
+  **Correction (2026-12-12):** later runs put the platforms 325–625 ms apart (see the correction in "Lift telemetry").
 - Candidates for the vertical overshoot (none settled): the heartbeat velocity on a lift is world velocity in one of the
   engine's branches (not reduced by the lift's), so the steering adds the lift's speed on top of the lift carrying the
   avatar; or the receiver's own lift pushes the avatar up and nothing pulls it down (standing, mode 0, gets no steering

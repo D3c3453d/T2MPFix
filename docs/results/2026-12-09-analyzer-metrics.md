@@ -24,6 +24,11 @@ Stored runs (sender client1, receiver host; regress run of 2026-12-09, build `81
 | steer_fix only | 2.42/3.10 | 76/1191 | 1700 (1) | 1.18/3.96 | 0.34/0.41 | 1.00 / 18 |
 | mixed | 2.48/3.03 | 70/1239 | 1687 (1) | 1.13/4.16 | 0.31/0.34 | 1.00 / 17 |
 
+**Correction (2026-12-12):** lag_ms came from that morning's analyzer, which still counted an avatar resting just short of the stop
+as lag. Today's analyze.py on the same runs (`20261209_055109…060855`) gives lag_ms p50/p95: stock 108/1265, all fixes
+105/113, 60±30 ms 2 % 210/241, 150±75 ms 10 % 329/417, send_fix only 43/1208, recv_fix only 66/852, steer_fix only
+69/842, mixed 63/785. path_dev is unchanged.
+
 The 2026-11-26 regress run gives the same picture (stock freeze 1233 and 2667 ms; all fixes 0–4 ms, 17 and 117 ms
 under 60/2 and 150/10; rest_err max 0.03–0.05, 0.14, 0.29).
 

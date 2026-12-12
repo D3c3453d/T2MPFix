@@ -158,8 +158,8 @@ Each fix on its own, with every other fix off:
   its send rate (refine item 5), that happens within about 0.5 s of sending, also for a rider standing still on a
   moving lift; in our lift runs every frame on the lifts was interpolated. Before, it took up to 10 s, and the
   avatar drifted off a vertical lift (up to ~10 units) and trailed a platform by ~1 unit meanwhile.
-- Ladders, rope arrows and swimming: remote avatars measured on the test FM with all fixes, within 0.17 of the path
-  (rope 0.56).
+- Ladders, rope arrows and swimming: remote avatars measured on the test FM with all fixes (one run, DLL `818c8ea1…`
+  of 2026-12-09), at most 0.16 off the path (ladder 0.05, rope 0.09).
 - Not tested yet: mantling, saves/loads, mission changes with clients connected, a session over the Internet
   (network impairment was simulated in the DLL).
 - AI and other networked objects still use the stock ghost code.
@@ -179,8 +179,9 @@ tools/package.sh 0.3        # -> dist/T2MPFix-0.3.zip
 The build is reproducible: the same source gives a byte-identical `dinput.dll` (no PE timestamp), so you
 can rebuild a release and compare its hash with the one in the release description. The zip itself is not byte-identical (file times).
 
-Releases are built by GitHub Actions (`.github/workflows/build.yml`) from source: every push and pull request
-builds, tests and uploads the zip as a run artifact. To release, bump the version in `mod/src/main.c`
+Releases are built by GitHub Actions (`.github/workflows/build.yml`) from source: every push to `main` or a `v*` tag,
+every pull request and every manual run builds, runs `make -C mod test` and `test_analyze.py`, and uploads the zip as a run
+artifact. To release, bump the version in `mod/src/main.c`
 (`T2MPFix <version> on Thief2MP`), then `git tag v<version> && git push origin v<version>`. The workflow
 creates a draft release with the zip and a description from `.github/release-notes.md` plus the hashes;
 check it and publish it.
@@ -202,7 +203,7 @@ check it and publish it.
 - `tools/qa/lava.sh <0|1>`: `damage_fix` on Soulforge's lava (host alone, needs the host lane; the QA command
   `place x y z` puts the player in the lava, telemetry confirms it).
 - `tools/qa/regress.sh`: the A/B table above, with real games on one Windows PC driven from WSL
-  (~25 min, needs an unlocked desktop). Set up the lanes first: put a copy of a clean Thief 2 install in
+  (~16–19 min, needs an unlocked desktop). Set up the lanes first: put a copy of a clean Thief 2 install in
   `local/vanilla/` and the zips from `t2_v129.zip` in `downloads/nd129/`, then
   `tools/make_lane.sh host` and `tools/make_lane.sh client1` (lanes go to `$T2_TEST_DIR`, which
   must be set: a folder on a Windows drive, as a WSL path, e.g. `/mnt/c/thief_coop_test`). The DLL's QA mode

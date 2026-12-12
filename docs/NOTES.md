@@ -60,7 +60,7 @@ Ghost (network object movement) pipeline:
 |---|---|
 | `0x5516e0` | per-frame ghost tick (dt ms): each local ghost `0x5556a0`, then each remote ghost `0x554980` |
 | `0x5556a0` | local ghost: run the receiver's predictor on our own state, ask `0x554fe0` whether to send, send with `0x554d40` |
-| `0x554fe0` | send decision. Builds the heartbeat (pos from phys model +0x34), then sends only if the receiver's prediction is off by more than 4 units on an axis (`0x81a108` = 4.0 × per-ghost scale), velocity off by 20, heading off, mode change, or 30 s keep-alive. Minimum interval by ghost type table `0x889f1c` = {0, 500, 250, 100} ms; type 3 = player |
+| `0x554fe0` | send decision (s = per-ghost scale, float [lg+8]; `0x437198` adds the player's local ghost with 1.0). Builds the heartbeat (pos from phys model +0x34), then sends if, among others, the velocity is off the last sent one by more than 4·s on an axis (`0x81a108` = 4.0, `0x555509`), the position is off the last sent one by more than 20·s on an axis (`0x81a220` = 20.0, `0x555568`) or off the receiver's prediction by more than 4·s (lg+0x3a, `0x555592`), the heading is off the prediction by more than 22.5° (with flag 2: any rotation off the last sent one by 45°), the mode or relobj changed, it starts or stops moving or turning, or the turn rate (or pitch) changed. No keep-alive: past 30 s since the last send (`0x5554c2`) it only adds one trigger (moved > 0.02 and a rotation check, `0x554a00`), so a resting player sends nothing (217 s seen). Minimum interval by ghost type table `0x889f1c` = {0, 500, 250, 100} ms (`0x55542e`); type 3 = player; a mode change sends before that check |
 | `0x5539d0` | receive heartbeat (all message handlers `0x552620..0x552800` funnel here). Copies into the remote ghost's info block (+0x0c); adds the `AvatarZOffset` property to z |
 | `0x553bd0` → `0x553520` | receiver prediction: gravity if not grounded, blend velocity, pos += vel·dt, then a raycast (`0x54a880`) that stops the prediction at walls |
 | `0x553dc0` | steer the avatar toward the prediction: error d = pred − physics position. If \|d\|² > 144 (`0x81a9a0`) or flag 0x200000: warp via `0x5534c0` (which fails if the physics spheres don't fit there, `0x547220`). Else set a physics velocity d·2.0 (`0x819aa0`) or predicted velocity + d, so the avatar is moved by local physics, with collisions |
@@ -100,8 +100,11 @@ it (see "Normal quit and DLL lifetime").
      see "Sender classification by seq rate"): per remote player, buffer received states (receive time, pos, vel, heading) and show the
      state at now − delay (delay = 1.5 × mean gap + 2 × jitter, clamped 60..300 ms; no gravity in extrapolation,
      capped 100 ms). The interpolated state is written into the ghost's prediction block and flag 0x200000 makes the
-     stock steer code warp there. If the warp refuses (body doesn't fit), `0x559c30` (ObjPosUpdate) places it
-     anyway. Never needed in tests so far.
+     stock steer code warp there. If the avatar is still more than 0.5 off after the steer (the warp refused, e.g.
+     the body doesn't fit) and its position is not relative to a lift, `0x559c30` (ObjPosUpdate) places it anyway.
+     That happens: it made the two worst fixed walker frames (0.683, 0.653 under netsim loss) by placing the avatar
+     into a wall the sender was sliding along on an extrapolated frame, and in the one test-FM run through the crawlspace
+     it moved the crouched avatar in hops of ~0.5.
    - Alone: `send_fix` gives receivers ~16 heartbeats/s, but their stock steering still sticks on the same geometry
      (path_dev no better than stock); `recv_fix` does nothing until a sender runs `send_fix`. Both pinned by
      `regress.sh` (send_only, recv_only).

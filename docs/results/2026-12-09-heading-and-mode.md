@@ -46,6 +46,11 @@ analyze.py (docstring): `facing_lag_ms` (fitted on the avatar's turning frames; 
   jump mode refills every later heartbeat until a full one arrives. A netsim artifact (QA-only), not a fix regression;
   on a real network the same handlers mean a lost mode-change heartbeat leaves the old mode until the next full one
   (Derived, untested).
+  **Correction (2026-12-12):** the four handlers are MiniHB (`0x552650`), ObjHB (`0x5526f0`), RotHB (`0x552780`) and AIHB
+  (`0x552800`); NormHB goes through `0x552630` with its own mode. The real-network part is wrong (Derived, untested): a mode change goes
+  out with flag bit 0 (`0x555320`–`0x555330`), as a guaranteed NormHB or FullHB (`0x554dd2`), so it is not lost, and
+  a late bit-0 heartbeat is still applied for its mode if its seq beats the last bit-0 seq accepted (RG+0x62,
+  `0x553a42`–`0x553a5a`). The stale mode needs netsim, which drops and reorders guaranteed messages too.
 - On the test FM (`ZONES=LR,W,C fm_remote.sh stock fixed`, `20261209_195313_fm_{stock,fixed}`, table
   `20261209_195313_fm_table.md`): climb (3), swim (2), crouch (1) and jump (6) reach the avatar in both modes, 0
   missed, 0 mismatch frames, mode lag 12–22 ms; facing error ≤ 0.4° (the FM bots never turn). All local targets PASS.

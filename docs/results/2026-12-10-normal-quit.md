@@ -9,7 +9,7 @@ The claim (independent review F4): no QA run ever quit normally (every harness e
 - Observed: WM_CLOSE (the window's close button, `taskkill` without `/F`) does nothing, in the main menu and in a
   mission: the window proc `0x6999d0` only sets a flag. Not a quit path.
 - Observed: real mouse and keyboard input (SendInput) reaches the game while its window is the foreground window, so a
-  QA-off game can be driven: `local/refine/quit_item8_real.ps1` (workspace) focused the window, pressed Esc and
+  QA-off game can be driven: a PowerShell driver script outside this repo focused the window, pressed Esc and
   clicked through the lobby and the menus.
 
 Measured with the old DLL `1a7a42b2…` (QA on): `quit_game` from the main menu and from a mission (host and client),
@@ -22,7 +22,7 @@ say whether the DLL was unloaded, so the change logs it: the exit line now ends 
   5 ghost/damage hooks, PeekMessageA, the window subclass; 4 with the shipped ini: send_decide, steer, damage,
   PeekMessageA). The DLL was unmapped under live hooks at every normal quit. The processes still exited with code 0:
   nothing called a hook between the FreeLibrary and the end of the process.
-- Derived (review, `local/refine/reports/` in the workspace): 143 static destructors run after `0x78b950`; none
+- Derived (independent review of the disassembly): 143 static destructors run after `0x78b950`; none
   reaches a hooked engine function or a USER32 import by direct calls, 28 indirect calls unresolved. A latent risk
   (e.g. another thread in PeekMessageA during exit), not an observed crash.
 
@@ -34,7 +34,7 @@ ends every run with it before the kill (so every regress run quits normally and 
 telemetry now ends at the quit instead of the last flush); `regress.sh` bar: every run_ab log ends with `process exit`
 (two per run).
 
-Results with `d87924d3…` (`tools/qa/results/20261210_19*_quit_*`, driver `local/refine/quit_item8.py`; PASS = exit
+Results with `d87924d3…` (`tools/qa/results/20261210_19*_quit_*`, driven by a script outside this repo; PASS = exit
 code 0, no dump, no Windows event, exit line `process exit`, in the mission for mission runs):
 
 | scenario | lanes | old `1a7a42b2` | twin, no pin | pinned |
