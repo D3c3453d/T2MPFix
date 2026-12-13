@@ -659,5 +659,22 @@ check(REST_OFF == 0.1 and FACING_REST_OFF == 2.0, f"thresholds changed: {REST_OF
 #   a stop at the bars (within float and u16-heading rounding, just under them) is not off
 check(run_stops(short=0.1, turned=0.0)['rest_stops_off'] == 0 and run_stops(short=0.0, turned=2.0)['facing_rest_stops_off'] == 0,
       "exactly at the thresholds is not off")
+
+# u. (refine item 1b) own_span: the receiver's own first L row (not its menu-time M rows), the last row of any type
+#    (rows out of time order too); the first R row stands in without L rows
+from analyze import own_span, nearest
+check(own_span(write(["M,10.000,0,qa wait", "R,20.000,0,2", "L,30.000,0,1,0,0,0", "H,40.000,0,2,1", "M,50.000,0,quit"]))
+      == (30.0, 50.0), "own_span: first L, last row")
+check(own_span(write(["M,10.000,0,x", "H,15.000,0,2,1", "R,20.000,0,2", "H,40.000,0,2,1"])) == (20.0, 40.0),
+      "own_span: the first R row without L rows, not an M or H row")
+check(own_span(write(["L,30.000,0,1", "M,90.000,0,x", "L,60.000,0,1", "garbage"])) == (30.0, 90.0),
+      "own_span: the latest row, not the last line")
+check(own_span(write(["x"])) == (None, None), "own_span: nothing")
+# nearest: the segment that starts before the window counts (two rows bracket it), a tie goes to the latest point
+Lw = [(0.0, 0.0, 0.0, 0.0), (1000.0, 2.0, 0.0, 0.0)]
+check(nearest(Lw, [0.0, 1000.0], (1.0, 0.0, 0.0), 1600.0) == (0.0, 500.0), "nearest: the edge segment")
+Lr = [(0.0, 0.0, 0.0, 0.0), (100.0, 0.0, 0.0, 0.0), (200.0, 0.0, 0.0, 0.0)]
+check(nearest(Lr, [0.0, 100.0, 200.0], (0.0, 1.0, 0.0), 300.0) == (1.0, 100.0), "nearest: a tie goes to the latest point")
+check(math.isnan(nearest(Lw, [0.0, 1000.0], (0.0, 0.0, 0.0), 9000.0)[0]), "nearest: no segment in the window")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

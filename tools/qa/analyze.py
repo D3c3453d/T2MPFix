@@ -4,12 +4,20 @@
   python3 -I analyze.py <sender T2MPFix_tel.csv> <receiver T2MPFix_tel.csv> [--window LABEL[,LABEL…]] [--json out.json]
                         [--meta lanes.json]   (lanes.py meta output, stored in the result as 'meta')
 
+Window: from 2 s after both games are in the mission (the sender's first L row, the receiver's own first L row) to the
+end of either's telemetry (the sender's last L row, the receiver's last row of any type). The ghost's own rows don't
+bound it: an avatar that appears late or vanishes is missing (avatar_missing_ms), not a shorter run.
+
 Metrics (units are Dark units, roughly 1 ft; times in ms):
   path_dev     distance from the displayed avatar to the nearest point of the true path in the
                window [t - 1500 ms, t + 100 ms]. Lag alone does not count; passing through walls,
                floating, sinking and being stuck off the path does. It cannot see an avatar that
                freezes and catches up along its path (see freeze/speed_err) nor a constant offset
-               (see offset_warning).
+               (see offset_warning). Measured on R.after, which the receiver reads right after recv_fix
+               wrote the position; path_dev_before_p95/max is the same on R.before, one engine frame later
+               (which of the two the player sees is Unknown; report it, bar on R.after).
+  path_len_ratio  the avatar's path length (R.after, steps over TELEPORT left out: jumps count those) over the
+               sender's (sender_travelled): a shaking avatar is on its path but travels too far; None under 1 unit.
   lag_err      distance to where the player really was at the same moment (lag included).
   lag_ms       along-path lag: t minus the time of the nearest true-path point, on frames where the
                avatar is on the path (path_dev < 1), the true speed there is >= 2 u/s and the truth moved
@@ -19,7 +27,15 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
   freeze       a run of frames where the true player (shifted by the median lag) moves >= 2 u/s but the
                avatar moves less than 10 % of that; freeze_max_ms is the longest, freezes_gt200 counts
                runs >= 200 ms.
-  step         per-frame displacement of the avatar (p50/p95/max) while either it or the truth moves.
+  frozen_moving_pct  per frame (refine item 1b fixed this definition; item 5b's metric): of the frames where the
+               truth shifted by the median lag moves >= FROZEN_MOVING (4 u/s) over the frame, the percentage where the
+               avatar (R.after) moves less than FROZEN_RATIO (20 %) of the truth's step; frozen_moving_frames counts
+               the frames it is taken over. Short stutters that freeze_max_ms (one long run) does not show.
+  moving_*     recv_fix's mode on the frames where the lag-shifted truth moves (>= MOVING over the frame, as for
+               freeze): moving_frames, moving_interpolated / _extrapolated / _held / _single (R's first mode 0..3),
+               moving_fallback (the placement fallback). A held frame while the player moves is a stutter.
+  step         per-frame displacement of the avatar (p50/p95/max) on the frames where it moved at all (zero
+               steps are left out).
   speed_err    |avatar speed - true speed| over 100 ms (truth shifted by the median lag), u/s: catch-up
                bursts and stutter show here.
   rest_err     distance avatar - truth on frames where the true player has not moved (> 0.05) for 1 s,
@@ -40,7 +56,8 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
   hb_*         matched heartbeats: seen ratio (S rows, except the last second's, that arrived as H rows; two
                delivered in one frame log one H row, so it is not a loss rate), one-way delay, and
                hb_gap_moving_max_ms: the most time the sender spent moving (>= 2 u/s) between two received
-               heartbeats (or a window edge). r_gap_max_ms: the longest gap between the ghost's R rows.
+               heartbeats (or a window edge). r_gap_max_ms: the longest gap between the ghost's R rows, the
+               window's edges included; avatar_missing_ms: the sum of those gaps longer than MISSING_GAP (100 ms).
   relobj       S/H flags 0x400 (position relative to the object the player stands on: lift, platform) and
                0x4 (that object changed). Derived from the disassembly, not yet seen in game. relobj_seconds
                is the receiver's time whose latest heartbeat had 0x400; sends_relobj_per_s the sender's rate then.
@@ -81,7 +98,8 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                MODE_SHOWN_MS: else it counts in mode_missed / mode_missed_by {m: n}; mode_lag_ms p50/max is the time
                from the sender's change to the avatar's. mode_true_s / mode_shown_s: seconds per mode on each side.
 Teleports: a step of more than TELEPORT (3) units between two of the sender's L rows (a QA place, a teleport trap)
-breaks the true path: path_dev and lag_ms never match the avatar onto the line between its ends.
+breaks the true path: path_dev and lag_ms never match the avatar onto the line between its ends, and sender_travelled
+leaves it out (a place is no travel and can't silence "barely moved").
 Marks: the sender's M rows `mark X` (bots) and `qa cmd mark X` (testmap.py) open a window labelled X that
 ends at the next mark. The JSON has a `windows` section with the metrics per label (all spans of a label
 together; a freeze across a mark is split between the two windows); --window restricts the top-level
@@ -103,6 +121,11 @@ REST_OFF = 0.1         # units: a stop whose median rest_err is above this rests
                        # all fixes: good stops <= 0.07; a lost final "stopped" heartbeat 0.01-0.14 (the player slows
                        # down over ~150 ms and each slower step is sent), the last two lost 0.24, refine item 7)
 FACING_REST_OFF = 2.0  # deg: the same for the heading at rest (worst stop in the stored runs 0.23: not visible)
+MISSING_GAP = 100      # ms: a gap in the ghost's R rows (the window's edges included) longer than this counts whole in
+                       # avatar_missing_ms (10 frames at the lanes' 100 fps cap; the longest inside the windows of the
+                       # 16 regress runs of 2026-12-10: 44 ms)
+FROZEN_MOVING = 4.0    # u/s and fraction: frozen_moving_pct (refine item 1b fixed this definition) counts the frames where
+FROZEN_RATIO = 0.2     # the lag-shifted truth moves at least FROZEN_MOVING and the avatar less than FROZEN_RATIO of that
 
 
 def load(path):
@@ -143,6 +166,26 @@ def load(path):
             except (ValueError, IndexError):
                 pass  # a line cut off when the game was killed
     return L, R, H, S, M
+
+
+def own_span(path):
+    """(the first L row's time, the last row's time of any type) of a telemetry file: when that game was in the mission
+    (its own player's rows) and when its telemetry ends (a quit writes its M row last). The first R row stands in when
+    there are no L rows; (None, None) for an empty file."""
+    first_l = first_r = last = None
+    with open(path, newline='') as f:
+        for line in f:
+            p = line.split(',', 2)
+            try:
+                t = float(p[1])
+            except (ValueError, IndexError):
+                continue
+            last = t if last is None else max(last, t)
+            if p[0] == 'L' and first_l is None:
+                first_l = t
+            elif p[0] == 'R' and first_r is None:
+                first_r = t
+    return (first_l if first_l is not None else first_r), last
 
 
 def load_lift(path):
@@ -415,6 +458,22 @@ def pick_ghost(L, Lt, rows, S, H, t0, t1):
     return min(objs, key=score), 'closest track', scores
 
 
+def nearest(L, Lt, p, t):
+    """(path_dev, tau): the distance from p to the true path in [t - 1500, t + 100] (segments between L rows; a
+    teleport's segment is skipped) and the time of its nearest point; (nan, None) without a segment."""
+    i0 = bisect.bisect_left(Lt, t - 1500)
+    i1 = bisect.bisect_right(Lt, t + 100)
+    seg = L[max(0, i0 - 1):min(len(L), i1 + 1)]
+    best, tau = float('nan'), None
+    for a, b in zip(seg, seg[1:]):
+        if dist(a[1:], b[1:]) > TELEPORT:
+            continue   # a teleport: the line between its ends is not a path the avatar could be "on"
+        d, u = seg_nearest(p, a[1:], b[1:])
+        if not d > best:  # on a tie the latest point: a resting truth then reads speed 0 in frame_metrics
+            best, tau = d, a[0] + (b[0] - a[0]) * u
+    return best, tau
+
+
 def still(L, Lt, a, b):
     """True if the truth did not move (> 0.05) from time a to time b (a < b): an avatar matched onto the path just
     before a stop rests there, it does not lag (its "lag" would grow with the time since the stop). Under 100 ms it
@@ -442,16 +501,7 @@ def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF, lift=None, facing=N
     for i, r in enumerate(rows):
         t = r['t']
         shown = tuple(r['after'][k] - off[k] for k in range(3))
-        i0 = bisect.bisect_left(Lt, t - 1500)
-        i1 = bisect.bisect_right(Lt, t + 100)
-        seg = L[max(0, i0 - 1):min(len(L), i1 + 1)]
-        best, tau = float('nan'), None
-        for a, b in zip(seg, seg[1:]):
-            if dist(a[1:], b[1:]) > TELEPORT:
-                continue   # a teleport: the line between its ends is not a path the avatar could be "on"
-            d, u = seg_nearest(shown, a[1:], b[1:])
-            if not d > best:  # on a tie the latest point: a resting truth then reads speed 0 below
-                best, tau = d, a[0] + (b[0] - a[0]) * u
+        best, tau = nearest(L, Lt, shown, t)
         f = dict(t=t, path_dev=best, lag_err=dist(shown, truth_at(L, Lt, t)),
                  jump=prev is not None and dist(prev, r['after']) > 3.0, lag_ms=None)
         prev = r['after']
@@ -461,12 +511,18 @@ def frame_metrics(L, Lt, rows, off, lag_med=None, zoff=ZOFF, lift=None, facing=N
                 f['lag_ms'] = t - tau
         if lag_med is not None:
             tl = t - lag_med
+            f['path_dev_before'] = nearest(L, Lt, tuple(r['before'][k] - off[k] for k in range(3)), t)[0]
+            f['rf_mode'], f['fallback'] = r['mode'], r['fallback']
             if i:
                 dt = t - rows[i - 1]['t']
                 step = dist(r['after'], rows[i - 1]['after'])
                 true_step = dist(truth_at(L, Lt, tl), truth_at(L, Lt, tl - dt))
+                true_v = true_step / dt * 1000 if dt > 0 else 0.0
                 f['dt'], f['step'] = dt, step
-                f['frozen'] = dt > 0 and true_step / dt * 1000 >= MOVING and step < 0.1 * true_step
+                f['moving'] = true_v >= MOVING
+                f['frozen'] = f['moving'] and step < 0.1 * true_step
+                if true_v >= FROZEN_MOVING:
+                    f['frozen_moving'] = step < FROZEN_RATIO * true_step
             j = bisect.bisect_left(Rt, t - 100)
             if t - Rt[j] >= 50:  # speed over the last ~100 ms of displayed frames
                 span = (t - Rt[j]) / 1000
@@ -644,7 +700,8 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facin
     rest = [f['rest_err'] for f in F if 'rest_err' in f]
     stops = stop_medians(fr, keep, 'rest_err')
     Lw = [x for x in L if inside(x[0])]
-    travelled = sum(dist(a[1:], b[1:]) for a, b in zip(Lw, Lw[1:]) if spans is None or b[0] - a[0] < 200)
+    travelled = sum(d for a, b in zip(Lw, Lw[1:]) if spans is None or b[0] - a[0] < 200
+                    for d in [dist(a[1:], b[1:])] if d <= TELEPORT)   # a place or teleport is no travel
     sends = [s for s in S if inside(s[0])]
     hbs = [h for h in H if inside(h[0])]
     pw = [(s, h) for s, h in pairs if inside(h[0])]
@@ -667,15 +724,25 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facin
             part = (t - Lt[i]) / (Lt[i + 1] - Lt[i]) if Lt[i + 1] > Lt[i] else 0
             return mv[i] + (mv[i + 1] - mv[i]) * part
         return at(y) - at(x)
-    # gaps between received heartbeats (and from the window edges): the sender's moving time inside each
-    gaps, pairs_R = [], []
+    # gaps between received heartbeats (and from the window edges): the sender's moving time inside each; gaps between
+    # the ghost's R rows, also from the window's edges (an avatar that appears late or vanishes is missing there)
+    gaps, pairs_R, r_gaps = [], [], []
     for a, b in clip:
         ts = [a] + [h[0] for h in hbs if a <= h[0] < b] + [b]
         gaps += [moved_ms(x, y) for x, y in zip(ts, ts[1:])]
         span_rows = [r for r in rows if a <= r['t'] < b or (b == t1 and r['t'] == t1)]
         pairs_R += list(zip(span_rows, span_rows[1:]))
+        edges = [a] + [r['t'] for r in span_rows] + [b]
+        r_gaps += [y - x for x, y in zip(edges, edges[1:])]
     Rw = [r for r in rows if inside(r['t'])]
-    r_gap = max((b['t'] - a['t'] for a, b in pairs_R), default=0.0)
+    r_gap = max(r_gaps, default=0.0)
+    missing = sum(g for g in r_gaps if g > MISSING_GAP)
+    # the avatar's path length (steps over TELEPORT are jumps, counted there) against the sender's: a shaking avatar
+    av_len = sum(d for a, b in pairs_R for d in [dist(a['after'], b['after'])] if d <= TELEPORT)
+    # recv_fix's mode on the frames where the lag-shifted truth moves (MOVING)
+    MF = [f for f in F if f.get('moving')]
+    fm4 = [f['frozen_moving'] for f in F if 'frozen_moving' in f]
+    pdb = [f['path_dev_before'] for f in F if 'path_dev_before' in f]
     # relobj: the receiver's frames whose latest heartbeat said "relative to an object"
     Ht = [h[0] for h in H]
     rel_s = 0.0
@@ -690,11 +757,14 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facin
         'warning': 'sender barely moved: this run proves nothing' if travelled < dur else None,
         'path_dev_p50': rnd(pct(path_dev, 0.5)), 'path_dev_p95': rnd(pct(path_dev, 0.95)),
         'path_dev_max': rnd(max(path_dev)),
+        'path_dev_before_p95': rnd(pct(pdb, 0.95)), 'path_dev_before_max': rnd(max(pdb, default=float('nan'))),
+        'path_len_ratio': rnd(av_len / travelled, 3) if travelled >= 1 else None,
         'frames_off_path_gt1': sum(d > 1 for d in path_dev), 'frames_off_path_gt3': sum(d > 3 for d in path_dev),
         'lag_err_p50': rnd(pct(lag_err, 0.5)), 'lag_err_p95': rnd(pct(lag_err, 0.95)),
         'lag_err_max': rnd(max(lag_err)), 'jumps_gt3': sum(f['jump'] for f in F),
         'lag_ms_p50': rnd(pct(lags, 0.5), 0), 'lag_ms_p95': rnd(pct(lags, 0.95), 0), 'lag_frames': len(lags),
         'freeze_max_ms': round(max(runs, default=0.0)), 'freezes_gt200': sum(x >= 200 for x in runs),
+        'frozen_moving_pct': rnd(100 * sum(fm4) / len(fm4), 2) if fm4 else None, 'frozen_moving_frames': len(fm4),
         'step_p50': rnd(pct(steps, 0.5)), 'step_p95': rnd(pct(steps, 0.95)), 'step_max': rnd(max(steps, default=0.0)),
         'speed_err_p50': rnd(pct(sp, 0.5), 2), 'speed_err_p95': rnd(pct(sp, 0.95), 2),
         'rest_frames': len(rest), 'rest_err_p50': rnd(pct(rest, 0.5)), 'rest_err_p95': rnd(pct(rest, 0.95)),
@@ -705,7 +775,11 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facin
         'hb_seen_ratio': rnd(sum((s[0], s[1]) in seen for s in early) / len(early), 3) if early and pairs else None,
         'hb_delay_ms_p50': rnd(pct(delays, 0.5), 1), 'hb_delay_ms_p95': rnd(pct(delays, 0.95), 1),
         'hb_gap_moving_max_ms': round(max(gaps, default=0.0)), 'r_gap_max_ms': round(r_gap),
+        'avatar_missing_ms': round(missing),
         'fixed_frames': sum(r['fixed'] for r in Rw), 'fallback_frames': sum(r['fallback'] for r in Rw),
+        'moving_frames': len(MF), 'moving_interpolated': sum(f['rf_mode'] == 0 for f in MF),
+        'moving_extrapolated': sum(f['rf_mode'] == 1 for f in MF), 'moving_held': sum(f['rf_mode'] == 2 for f in MF),
+        'moving_single': sum(f['rf_mode'] == 3 for f in MF), 'moving_fallback': sum(f['fallback'] for f in MF),
         'sends_relobj': sends_rel, 'sends_relobj_changed': sum(1 for s in sends if s[6] & FLAG_RELOBJ_CHANGED),
         'hb_relobj': sum(1 for h in hbs if h[6] & FLAG_RELOBJ),
         'hb_relobj_changed': sum(1 for h in hbs if h[6] & FLAG_RELOBJ_CHANGED),
@@ -725,7 +799,10 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     if not L or not R:
         return {'error': f'no data: {len(L)} L lines, {len(R)} R lines'}
     Lt = [x[0] for x in L]
-    t0, t1 = max(L[0][0], R[0]['t']) + 2000, min(L[-1][0], R[-1]['t'])
+    # the window: from 2 s after both games are in the mission to the end of either's telemetry; the ghost's own rows
+    # don't bound it (an avatar that appears late or vanishes is missing, not a shorter run)
+    own0, own1 = own_span(receiver)
+    t0, t1 = max(L[0][0], own0) + 2000, min(L[-1][0], own1)
     if t_from is not None: t0 = max(t0, t_from)
     if t_to is not None: t1 = min(t1, t_to)
     rows = [r for r in R if t0 <= r['t'] <= t1]

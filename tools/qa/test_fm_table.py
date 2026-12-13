@@ -8,7 +8,8 @@ import fm_table   # noqa: E402
 WIN = {'seconds': 9.6, 'sender_travelled': 12.3, 'warning': None, 'path_dev_p95': 0.512, 'path_dev_max': 1.75,
        'frames_off_path_gt1': 4, 'jumps_gt3': 1, 'freeze_max_ms': 250, 'freezes_gt200': 2, 'lag_ms_p95': 140.0,
        'rest_frames': 30, 'rest_err_p95': 0.05, 'rest_err_max': 0.08, 'sends_per_s': 15.9, 'heartbeats_per_s': 14.7,
-       'relobj_seconds': 7.3, 'sends_relobj_per_s': 0.3, 'fixed_frames': 800}
+       'relobj_seconds': 7.3, 'sends_relobj_per_s': 0.3, 'fixed_frames': 800, 'rest_stop_err_max': 0.061,
+       'fallback_frames': 3}
 
 
 def target(zone, k, label, ok=True, mark=True):
@@ -29,8 +30,17 @@ class Table(unittest.TestCase):
         self.assertEqual(len(e_fixed), len(fm_table.COLS))
         want = {'local': 'PASS', 's': '9.6', 'moved': '12.3', 'path_dev p95/max': '0.51/1.75', '>1 off': '4',
                 'jumps': '1', 'freeze max (≥200)': '250 (2)', 'lag_ms p95': '140', 'rest p95/max': '0.05/0.08',
-                'S/s': '15.9', 'H/s': '14.7', 'relobj s': '7.3', 'S/s on relobj': '0.3', 'fixed': '800', 'note': ''}
+                'S/s': '15.9', 'H/s': '14.7', 'relobj s': '7.3', 'S/s on relobj': '0.3', 'fixed': '800', 'note': '',
+                'worst stop': '0.061', 'fallback': '3', 'run': ''}
         self.assertEqual({c: e_fixed[col[c]] for c in want}, want)
+        # two runs of one mode: the run column tells them apart, rows ordered by it
+        two = fm_table.rows([('fixed', {'windows': {'tm_E_1': WIN}}, [target('E', 1, 'r')], 'run_b'),
+                             ('fixed', {'windows': {'tm_E_1': dict(WIN, rest_stop_err_max=None)}},
+                              [target('E', 1, 'r')], 'run_a')])
+        self.assertEqual([(r[col['run']], r[col['worst stop']]) for r in two], [('run_a', '–'), ('run_b', '0.061')])
+        old = {k: v for k, v in WIN.items() if k not in ('rest_stop_err_max', 'fallback_frames')}   # an older summary
+        self.assertEqual(fm_table.rows([('fixed', {'windows': {'tm_E_1': old}}, [target('E', 1, 'r')])])[0][col['fallback']], '–')
+        self.assertEqual(fm_table.run_name('results/20261209_195313_fm_fixed/'), '20261209_195313_fm_fixed')
         self.assertEqual(fm_table.rows([('x', {'windows': {'tm_E_1': dict(WIN, sends_relobj_per_s=None)}},
                                          [target('E', 1, 'r')])])[0][col['S/s on relobj']], '–')
         self.assertEqual(e_stock[col['rest p95/max']], '–')                 # no rest frames
@@ -84,7 +94,8 @@ class Table(unittest.TestCase):
         t = fm_table.facing_rows(runs)
         self.assertEqual([(r[0], r[2]) for r in t], [('C', 'fixed'), ('C', 'stock')])   # no row without the values
         col = {c: i for i, c in enumerate(fm_table.FACING_COLS)}
-        self.assertEqual({c: t[1][col[c]] for c in fm_table.FACING_COLS[3:]},
+        self.assertEqual(t[1][col['run']], '')
+        self.assertEqual({c: t[1][col[c]] for c in fm_table.FACING_COLS[4:]},
                          {'facing lag ms': '25', 'facing p95/max°': '1.2/12.0', 'at rest p95/max°': '–/–',
                           'aim p95/max°': '0.0/3.5', 'mode frames': '300', 'mismatch (max ms)': '12 (180)',
                           'true->shown frames': '1->0:12 6->0:2', 'changes': '4', 'missed (by mode)': '2 (1:1 6:1)',
@@ -128,11 +139,16 @@ class Table(unittest.TestCase):
         self.assertEqual(fm_table.main([d, '--md', md]), 0)
         text = open(md).read()
         self.assertIn('ghost 51 by heartbeat seq', text)
+        self.assertIn('run path_dev max –, fallback frames –', text)
         self.assertEqual(text.count('| W | run off | fixed |'), 1)               # --md's file is not a run folder
+        self.assertIn(f'| W | run off | fixed | {os.path.basename(d)} | PASS |', text)
+        whole = self.run_dir({'windows': {'tm_W_2': WIN}, 'warnings': [], 'path_dev_max': 2.5, 'fallback_frames': 4})
+        self.assertEqual(fm_table.main([whole, '--md', md]), 0)
+        self.assertIn('run path_dev max 2.50, fallback frames 4', open(md).read())   # the whole run's, not a window's
         self.assertNotIn('Lifts', text)                                           # no lift frames, no lift table
         lift = self.run_dir({'windows': {'tm_W_2': dict(WIN, lift_frames=5, lift_objs=[9])}, 'warnings': []})
         self.assertEqual(fm_table.main([lift, '--md', md]), 0)
-        self.assertIn('| W | run off | fixed | 5 | 9 |', open(md).read())
+        self.assertIn(f'| W | run off | fixed | {os.path.basename(lift)} | 5 | 9 |', open(md).read())
         self.assertNotIn('Heading and mode', open(md).read())                    # no item-6 values, no heading table
         fac = self.run_dir({'facing_lag_ms': 50, 'warnings': [], 'windows': {'tm_W_2': dict(
             WIN, mode_frames=7, mode_mismatch_frames=0, mode_mismatch_max_ms=0, mode_mismatch_pairs={},
@@ -140,7 +156,7 @@ class Table(unittest.TestCase):
             mode_lag_ms_p50=20.0, mode_lag_ms_max=20.0)}})
         self.assertEqual(fm_table.main([fac, '--md', md]), 0)
         self.assertIn('Heading and mode', open(md).read())
-        self.assertIn('| W | run off | fixed | 50 | –/– | –/– | –/– | 7 | 0 (0) | – | 1 | 0 (–) | 20/20 | 2:1.0 | 2:1.0 |', open(md).read())
+        self.assertIn(f'| W | run off | fixed | {os.path.basename(fac)} | 50 | –/– | –/– | –/– | 7 | 0 (0) | – | 1 | 0 (–) | 20/20 | 2:1.0 | 2:1.0 |', open(md).read())
         sink = self.run_dir({'windows': {'tm_W_2': WIN}, 'warnings': ['offset [0, 0, 4.2] is not ...']})
         self.assertEqual(fm_table.main([sink, '--md', md]), 0)
         self.assertIn('offset [0, 0, 4.2]', open(md).read())                    # run-level warnings are shown
