@@ -188,6 +188,43 @@ int main(void)
     float bumped[3] = { P[0] + 1.0f, P[1], P[2] };
     CHECK(!send_pos_omitted(P, zero, bumped, zero), "with the last sent x moved by 1 (fix_send.c): not");
 
+    /* send_guarantee(): flag bit 0 (guaranteed, accepted even if late) on a forced send where stock would have set it
+     * after its 100 ms interval: a relobj change, a stop, the end of a turn on the spot (item 7b). */
+    const float vs[3] = { 0, 0, 0.0004f }, vn[3] = { -0.0f, 0, -0.0f };
+    for (int ax = 0; ax < 3; ax++) {
+        float v[3] = { 0 };
+        v[ax] = -0.3f;
+        CHECK(send_guarantee(0x18, zero, v, 0, 0) == 0x19, "a stop (last sent moving on axis %d): bit 0, the rest kept", ax);
+        CHECK(send_guarantee(0x18, v, v, 0, 0) == 0x18, "still moving on axis %d: no bit 0", ax);
+    }
+    CHECK(send_guarantee(0x18, zero, zero, 0, 0) == 0x18, "at rest, the last sent too (a rest repeat): no bit 0");
+    CHECK(send_guarantee(0x18, v1, zero, 0, 0) == 0x18, "starting to move: no bit 0");
+    CHECK(send_guarantee(0x18, vs, va, 0, 0) == 0x18, "slowed to 0.0004: not a stop yet (stock tests for exactly 0)");
+    CHECK(send_guarantee(0x18, zero, vs, 0, 0) == 0x19, "and from 0.0004 to 0: the stop");
+    CHECK(send_guarantee(0x18, vn, va, 0, 0) == 0x19, "-0.0 is 0 (stock masks the sign)");
+    CHECK(send_guarantee(0x18, zero, vn, 0, 0) == 0x18, "-0.0 in the last sent is 0 too");
+    CHECK(send_guarantee(0x41c, va, va, 0, 0) == 0x41d, "stepped onto a lift (flag 4) while walking: bit 0");
+    CHECK(send_guarantee(0x1c, va, va, 0, 0) == 0x1d, "stepped off it: bit 0");
+    CHECK(send_guarantee(0x418, va, va, 0, 0) == 0x418, "riding (flag 0x400, the same object): no bit 0");
+    CHECK(send_guarantee(0x18, zero, zero, 0, -700) == 0x19, "standing, the turn rate went to 0: bit 0");
+    CHECK(send_guarantee(0x18, zero, zero, 0, 1) == 0x19, "any last sent turn rate");
+    CHECK(send_guarantee(0x18, zero, zero, 90, -700) == 0x18, "still turning: no bit 0");
+    CHECK(send_guarantee(0x18, zero, zero, 90, 0) == 0x18, "a turn begins: no bit 0");
+    CHECK(send_guarantee(0x1a, zero, zero, 0, -700) == 0x1a, "flag 2: the field is no turn rate");
+    CHECK(send_guarantee(0x18, va, va, 0, -700) == 0x18, "a turn that ends while walking: the next send repeats it");
+    CHECK(send_guarantee(0x19, va, va, 0, 0) == 0x19 && send_guarantee(0x19, zero, va, 0, 0) == 0x19, "bit 0 already set: kept");
+    const float vd[3] = { 2.5f, -2.5f, 0 }, vt2[3] = { 0, 1e-6f, 0 };
+    CHECK(send_guarantee(0x18, vd, va, 0, 0) == 0x18, "moving diagonally (the sum is 0): no stop");
+    CHECK(send_guarantee(0x18, vt2, va, 0, 0) == 0x18, "1e-6 is not 0");
+    CHECK(send_guarantee(0x18, zero, zero, -90, -700) == 0x18 && send_guarantee(0x18, zero, zero, 1, -700) == 0x18
+          && send_guarantee(0x18, zero, zero, 256, -700) == 0x18, "any turn rate but 0 is still turning");
+    CHECK(send_guarantee(0x08, zero, va, 0, 0) == 0x09, "only bit 0 is added");
+    CHECK(send_guarantee(0x1a, zero, va, 0, 0) == 0x1b && send_guarantee(0x18, zero, va, 90, 0) == 0x19,
+          "a stop counts with flag 2 and while turning too");
+    CHECK(send_guarantee(0x418, zero, va, 0, 0) == 0x419 && send_guarantee(0x418, zero, zero, 0, -700) == 0x419,
+          "a stop and a turn's end on a lift too (velocity relative to it)");
+    CHECK(send_guarantee(0x1e, va, va, 0, 0) == 0x1f, "a relobj change with flag 2 too");
+
     printf(fails ? "send: %d FAILED\n" : "send: all passed\n", fails);
     return fails != 0;
 }

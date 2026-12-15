@@ -423,9 +423,10 @@ static void __cdecl hk_send(uint8_t *lg, uint8_t *hb)
         float *p = (float *)(hb + HB_POS), *v = (float *)(hb + HB_VEL), rp[3];
         int rel = FLD(hb, HB_RELOBJ, int);
         relobj_pos(rel, rp);
-        fprintf(g_tel, "S,%.3f,%u,%d,%u,%.3f,%.3f,%.3f,%04x,%u,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", now_ms(), sim_ms(),
+        /* %.9g: "stopped" is a velocity of exactly 0 (send_rule.h) */
+        fprintf(g_tel, "S,%.3f,%u,%d,%u,%.3f,%.3f,%.3f,%04x,%u,%d,%.3f,%.3f,%.3f,%.9g,%.9g,%.9g,%d\n", now_ms(), sim_ms(),
                 FLD(lg, LG_OBJ, int), FLD(lg, LG_SEQ, uint16_t), p[0], p[1], p[2], FLD(hb, HB_FLAGS, uint16_t),
-                FLD(hb, HB_MODE, uint8_t), rel, rp[0], rp[1], rp[2], v[0], v[1], v[2]);
+                FLD(hb, HB_MODE, uint8_t), rel, rp[0], rp[1], rp[2], v[0], v[1], v[2], FLD(hb, HB_ANGVEL_Z, int16_t));
     }
 }
 

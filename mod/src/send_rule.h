@@ -8,11 +8,11 @@
  * has a constant position and no velocity in the heartbeat. Only the lift's own motion shows that the
  * rider moves in the world: lift_speed() measures it from the object's world position.
  *
- * Coming to rest (refine item 7): the one final "stopped" heartbeat (velocity 0 after a moving one) used to be the
- * only news that the player stopped; stock then stays silent (its predictor, run on our own last sent state, has
- * nothing to correct) until its 30 s keep-alive. When that heartbeat was lost, the receiver kept the last moving
- * state (recv_fix: extrapolated up to 100 ms, then held) and showed the avatar resting off its place, facing the
- * last sent heading. So after any activity (moved, moving, turned, lift) ends, the rest state is sent again
+ * Coming to rest (refine item 7): the final "stopped" heartbeat (velocity 0 after a moving one) is the only news that
+ * the player stopped; stock then stays silent for as long as the player rests (its predictor, run on our own last sent
+ * state, has nothing to correct; there is no keep-alive). Stock sends that heartbeat guaranteed, and so does a forced send
+ * since refine item 7b (send_guarantee() below); until then a lost one left the avatar resting off its place (recv_fix:
+ * extrapolated up to 100 ms, then held), facing the last sent heading. After any activity (moved, moving, turned, lift) ends, the rest state is sent again
  * SEND_REST_REPEATS times, SEND_REST_REPEAT_MS apart: all of them are lost together with probability p^5 (p the loss
  * rate). The spacing keeps them out of recv_fix's jitter estimate: interp_push() treats a receive gap over 3x the
  * send interval (150 ms) as idle and re-times it instead of averaging it in.
@@ -93,6 +93,34 @@ static inline int send_keep_pos(const float pos[3], const float vel[3], float se
     if (!send_pos_omitted(pos, vel, sent_pos, sent_vel)) return 0;
     sent_pos[0] = pos[0] + 1.0f;
     return 1;
+}
+
+/* The heartbeat flags for a forced send: `flags` (hb+0x1e, as stock's decide left them), with bit 0 added where stock
+ * would have sent this news itself. Bit 0 makes the send guaranteed (0x554dfb) and lets the receiver take its mode and
+ * relobj even when it arrives after a newer one (0x553a42). In three cases stock sets it only after the player's 100 ms
+ * minimum interval (0x55542e), so a send forced at 50 ms takes the news first, and the last sent state then no longer
+ * differs (the others, such as a mode change, come before the interval check: stock says yes and nothing is forced):
+ *   - the moving terrain under the player changed (flag 4, 0x555442);
+ *   - a stop: the velocity is exactly 0 and the last sent one is not (0x55544a..0x55546a; the sign of a 0 is ignored);
+ *   - a turn on the spot ended: the turn rate is 0 and the last sent one is not. (Stock: two frames without turning,
+ *     lg+0xb4 <= -2, while the last sent rate is not 0; it then zeroes the rate, 0x55547b..0x5554a9. The rate is the
+ *     average over the last 8 frames (0x554eb0), so a forced send within them still carries one, and stock's own
+ *     guaranteed heartbeat follows 100 ms later, unless another send is forced before it, as on a moving lift: the first
+ *     one with rate 0 leaves stock nothing to send.)
+ * A turn that ends while the player moves stays unguaranteed on purpose: the next send, 50 ms later, repeats it, and a lost
+ * guaranteed heartbeat holds up all the ones behind it for a round trip. Flag 2: the rate field holds no turn rate. */
+#define SEND_HB_GUARANTEED     0x1
+#define SEND_HB_NO_TURN_RATE   0x2
+#define SEND_HB_RELOBJ_CHANGED 0x4
+static inline int send_is_zero3(const float *v) { return v[0] == 0 && v[1] == 0 && v[2] == 0; }
+static inline uint16_t send_guarantee(uint16_t flags, const float vel[3], const float sent_vel[3], int16_t angvel,
+                                      int16_t sent_angvel)
+{
+    int standing = send_is_zero3(vel);
+    if ((flags & SEND_HB_RELOBJ_CHANGED) || (standing && !send_is_zero3(sent_vel))
+        || (standing && !(flags & SEND_HB_NO_TURN_RATE) && angvel == 0 && sent_angvel != 0))
+        return flags | SEND_HB_GUARANTEED;
+    return flags;
 }
 
 typedef struct {
