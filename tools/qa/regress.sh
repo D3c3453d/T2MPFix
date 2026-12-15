@@ -16,7 +16,7 @@
 set -uo pipefail
 test=${T2_TEST_DIR:?set T2_TEST_DIR to the Windows folder that holds the test lanes, as a WSL path}
 cd "$(dirname "$0")"
-unset BOT MOVER NETSIM STEER FM FM_DIR MAXP DAMAGE KEEP   # the caller's settings would change the scenarios (and the folder names)
+unset BOT MOVER NETSIM NET_REORDER STEER FM FM_DIR MAXP DAMAGE KEEP   # the caller's settings would change the scenarios (and the folder names)
 python3 -I lanes.py check_unlocked || exit 1
 sha=$(sha256sum ../../mod/build/dinput.dll | cut -c1-16)
 echo "build dinput.dll sha256 $sha"

@@ -1,7 +1,7 @@
 """Drive Thief2MP test lanes on the Windows desktop from WSL.
 
   python3 -I lanes.py setup <stock|fixed> host:idle client1:walker   copy DLL, ini, bots; clear telemetry
-                                                                     (env MAXP=max_players, DAMAGE=damage_fix, STEER=steer_fix, NETSIM,
+                                                                     (env MAXP=max_players, DAMAGE=damage_fix, STEER=steer_fix, NETSIM, NET_REORDER,
                                                                       FM=<name>: install that FM and start it, see fm_config)
   python3 -I lanes.py launch host client1                            start the games, place windows
   python3 -I lanes.py qa <lane> "<cmd>; <cmd>; ..."                  queue QA commands (see mod/src/qa.c)
@@ -16,7 +16,8 @@
   python3 -I lanes.py check_ran fixed host:idle client1:walker       after launch, with setup's arguments and env: each
                                                                      lane's ini, DLL hash and log (active fixes, hooks,
                                                                      netsim) are what was asked
-  python3 -I lanes.py parse_netsim 150,75,10                         exit 1 unless NETSIM is delay,jitter,loss[,seed]
+  python3 -I lanes.py parse_netsim 150,75,10 [reorder]               exit 1 unless NETSIM is delay,jitter,loss[,seed]
+                                                                     (and NET_REORDER 0, 1 or empty; 1 needs NETSIM)
   python3 -I lanes.py crashes <marker file>                          crash dumps in results/ newer than the marker
 
 Every command exits 1 when it returns False or meets a bad argument. setup first moves each lane's evidence of the previous run (T2MPFix.log, T2MPFix_tel.csv, crash.dmp, qa_status.txt)
@@ -168,6 +169,7 @@ def lane_info(lane):
     except (KeyError, ValueError):
         net = None
     return {'lane': lane, 'mode': mode_of(ini) if ini else None, 'ini': ini, 'netsim': net,
+            'net_reorder': bool(net) and ini.get('net_reorder') == '1',
             'dll_sha256': sha256(f'{d}/dinput.dll') if os.path.exists(f'{d}/dinput.dll') else None,
             'fm': fm, 'fm_sha256': fm_hash, 'fm_extra_files': fm_extra,
             'repo': git_describe(), 'time': time.strftime('%Y-%m-%d %H:%M:%S')}
@@ -206,25 +208,42 @@ def keep_evidence(lane):
     return dest
 
 
-def parse_netsim(net):
+def parse_netsim(net, reorder=None):
     """NETSIM "delay_ms,jitter_ms,loss_pct[,seed]" -> (delay, jitter, loss, seed), seed 1 by default; None if empty.
+    reorder: NET_REORDER, checked too: 1 (the stress mode: messages overtake each other, which the game's transport
+    doesn't do) needs a NETSIM; 0 or empty is in order.
     Anything else raises ValueError before a lane is touched: 1, 2 or 5+ fields, a field that isn't a whole number
-    >= 0 (no spaces: the scripts pass NETSIM unquoted), delay or jitter > 60000 ms, loss > 100, seed >= 2^31 (the
-    DLL reads each with GetPrivateProfileInt into an int, main.c load_config)."""
+    >= 0 (no spaces: the scripts pass NETSIM unquoted), delay or jitter > 60000 ms, loss > 100, seed > SEED_MAX (the
+    DLL reads each with GetPrivateProfileInt into an int, main.c load_config; lane_seed adds to it)."""
+    if reorder not in (None, '', '0', '1'):
+        raise ValueError(f'NET_REORDER={reorder!r}: want 0 or 1')
     if not net:
+        if reorder == '1':
+            raise ValueError('NET_REORDER=1 without NETSIM')
         return None
     v = net.split(',')
     if len(v) not in (3, 4) or not all(re.fullmatch(r'\d{1,10}', x) for x in v):
         raise ValueError(f'NETSIM={net!r}: want delay_ms,jitter_ms,loss_pct[,seed], whole numbers >= 0, no spaces')
     d, j, loss, seed = (list(map(int, v)) + [1])[:4]
-    if d > 60000 or j > 60000 or loss > 100 or seed >= 2 ** 31:
-        raise ValueError(f'NETSIM={net!r}: delay and jitter <= 60000 ms, loss <= 100 %, seed < 2^31')
+    if d > 60000 or j > 60000 or loss > 100 or seed > SEED_MAX:
+        raise ValueError(f'NETSIM={net!r}: delay and jitter <= 60000 ms, loss <= 100 %, seed <= {SEED_MAX}')
+    if reorder == '1' and not (d or j or loss):
+        raise ValueError(f'NET_REORDER=1 with NETSIM={net!r}: no delay, jitter or loss, so netsim is off')
     return d, j, loss, seed
 
 
+SEED_MAX = 2 ** 31 - 1 - 100000   # room for lane_seed
+
+
+def lane_seed(seed, lane):
+    """Each lane's own net_seed (the same one gave every lane the same losses): host NETSIM's, client<N> + 1000 N."""
+    m = re.fullmatch(r'client(\d{1,2})', lane)
+    return seed + 1000 * int(m.group(1)) if m else seed
+
+
 def expected_ini(mode, lane_bot, env=None):
-    """(lane, bot, ini text) that setup writes for one "lane:bot[:mode]" with the env's STEER, MAXP, DAMAGE, NETSIM.
-    Raises KeyError for an unknown mode, ValueError for a bad NETSIM, STEER (0|1), DAMAGE (0|1), MAXP (0..64) or
+    """(lane, bot, ini text) that setup writes for one "lane:bot[:mode]" with the env's STEER, MAXP, DAMAGE, NETSIM,
+    NET_REORDER. Raises KeyError for an unknown mode, ValueError for a bad NETSIM, NET_REORDER, STEER (0|1), DAMAGE (0|1), MAXP (0..64) or
     lane:bot."""
     env = os.environ if env is None else env
     lane, bot, *lm = lane_bot.split(':')
@@ -237,9 +256,11 @@ def expected_ini(mode, lane_bot, env=None):
     st = env.get('STEER', st)
     text = (f'[T2MPFix]\nsend_fix={sf}\nrecv_fix={rf}\nsteer_fix={st}\ntelemetry=1\nmax_players={env.get("MAXP", "0")}\n'
             f'damage_fix={env.get("DAMAGE", "1")}\n[qa]\nenable=1\nbot=bot_{lane}.txt\n')
-    net = parse_netsim(env.get('NETSIM'))
+    net = parse_netsim(env.get('NETSIM'), env.get('NET_REORDER'))
     if net:
-        text += 'net_delay_ms={}\nnet_jitter_ms={}\nnet_loss_pct={}\nnet_seed={}\n'.format(*net)
+        text += 'net_delay_ms={}\nnet_jitter_ms={}\nnet_loss_pct={}\nnet_seed={}\n'.format(*net[:3], lane_seed(net[3], lane))
+        if env.get('NET_REORDER') == '1':
+            text += 'net_reorder=1\n'
     return lane, bot, text
 
 
@@ -274,14 +295,16 @@ def setup(mode, *lane_bots):
     print(f'setup {mode}: {lane_bots}')
 
 
+NET_HOOKS = ('hb_full', 'hb_norm', 'hb_mini', 'hb_obj', 'hb_rot', 'hb_ai', 'remote_remove',
+             'ghost_owner')   # main.c netsim_init
 FIX_KEYS = ('send_fix', 'recv_fix', 'steer_fix', 'max_players', 'damage_fix')   # the DLL's fix names = their ini keys
 
 
 def log_problems(log, ini):
     """What a lane's T2MPFix.log (text, written at DLL load) says against its ini (read_ini dict): [] if the fixes
     the ini turns on are exactly the `active:` ones, every hook is MH_OK, no signature mismatch or failed hook or
-    bot, and the netsim line is there with the ini's values iff the ini asks for netsim (main.c logs `netsim:` only
-    if its hook was tried, so the recv_heartbeat hook's status is checked too)."""
+    bot, and the netsim line is there with the ini's values (and its order: in order, or the reordering stress mode) iff
+    the ini asks for netsim, with each of its hooks (NET_HOOKS) MH_OK."""
     bad = []
     if 'subclassed' not in log:
         bad.append('no "subclassed" line (the QA channel never came up)')
@@ -300,12 +323,14 @@ def log_problems(log, ini):
         bad += [l.split('] ', 1)[-1] for l in log.splitlines() if pat in l]
     net = [int(ini.get(k, d) or 0) for k, d in (('net_delay_ms', '0'), ('net_jitter_ms', '0'), ('net_loss_pct', '0'),
                                                 ('net_seed', '1'))]
-    lines = re.findall(r'\] netsim: delay (-?\d+) ms, jitter \+-(-?\d+) ms, loss (-?\d+)%, seed (-?\d+)', log)
+    order = 'REORDERED (stress)' if ini.get('net_reorder') == '1' else 'in order'
+    lines = re.findall(r'\] netsim: delay (-?\d+) ms, jitter \+-(-?\d+) ms, loss (-?\d+)%, seed (-?\d+)(?:, (.*))?', log)
     if any(net[:3]):
-        if [tuple(map(int, l)) for l in lines] != [tuple(net)]:
-            bad.append(f'netsim lines {lines}, the ini asks for {net}')
-        if not re.search(r'\] hook recv_heartbeat\s+0x[0-9a-f]+: MH_OK,', log):
-            bad.append('no MH_OK recv_heartbeat hook (netsim is not running)')
+        if [(tuple(map(int, l[:4])), l[4].strip()) for l in lines] != [(tuple(net), order)]:
+            bad.append(f'netsim lines {lines}, the ini asks for {net}, {order}')
+        missing = [h for h in NET_HOOKS if not re.search(rf'\] hook {h}\s+0x[0-9a-f]+: MH_OK,', log)]
+        if missing:
+            bad.append(f'no MH_OK hook {", ".join(missing)} (netsim is not running)')
     elif lines:
         bad.append(f'netsim {lines[0]} in a lane without net_* in its ini')
     return bad
@@ -543,7 +568,10 @@ def lobby(host='host', *clients):
 
 
 def start_session(host='host', *clients):
-    """Main menu -> host lobby; clients join 127.0.0.1; host starts a new game (mission 1, Normal)."""
+    """Main menu -> host lobby; clients join 127.0.0.1; host starts a new game (mission 1, Normal). Parks the mouse pointer
+    first: resting over a window it turned the walking bot by 39 deg at random moments (Observed 2026-12-15: facing
+    errors of 18-41 deg with any DLL)."""
+    park_cursor()
     host_lobby(host)
     join(*(clients or ('client1',)))
     time.sleep(2)

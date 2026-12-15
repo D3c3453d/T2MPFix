@@ -23,6 +23,7 @@
 #include "engine.h"
 #include "fixes.h"
 #include "common.h"
+#include "netsim.h"
 
 uintptr_t g_base;
 int g_hook_mask;
@@ -39,7 +40,7 @@ void (*ghost_steer_post)(uint8_t *rg, const float target[3], steer_info_t *si);
 
 static struct {
     int telemetry, qa;
-    int net_delay_ms, net_jitter_ms, net_loss_pct, net_seed;   /* QA: impair incoming heartbeats */
+    net_cfg_t net;                  /* QA: impair incoming heartbeats (netsim.h) */
     char bot[MAX_PATH];
 } cfg;
 
@@ -191,53 +192,6 @@ static void bot_tick(void)
     if (bot_next == bot_n && bot_loop_ms > 0 && t - bot_t0 >= bot_loop_ms) { bot_t0 = t; bot_next = 0; }
 }
 
-/* ---------- QA network impairment: delay, jitter and drop incoming ghost heartbeats ----------
- * The game's transport is DirectPlay (the exe also imports 19 WS2_32 functions, use unknown, probably the global
- * server), so instead of a UDP relay the impairment sits in front of the stock heartbeat receiver. Both machines apply it, so each
- * direction sees the configured one-way delay. Deterministic for a given seed. */
-
-typedef void(__cdecl *recv_hb_t)(int obj, int seq, int relobj, uint8_t *hb, int16_t *extra);
-static recv_hb_t o_recv_hb;
-
-typedef struct { double due; int obj, seq, relobj, has_extra; uint8_t hb[0x28]; int16_t extra[2]; } pending_t;
-static pending_t pend[256];
-static int pend_n;
-static uint32_t rng_state;
-static unsigned net_dropped, net_delayed;
-
-static int netsim_on(void) { return cfg.net_delay_ms || cfg.net_jitter_ms || cfg.net_loss_pct; }
-
-static uint32_t rng(void) { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 17; rng_state ^= rng_state << 5; return rng_state; }
-
-static void __cdecl hk_recv_hb(int obj, int seq, int relobj, uint8_t *hb, int16_t *extra)
-{
-    if (!rng_state) rng_state = (uint32_t)cfg.net_seed * 2654435761u + 1;
-    if ((int)(rng() % 100) < cfg.net_loss_pct) { net_dropped++; return; }
-    if (pend_n == 256) { net_dropped++; return; }
-    pending_t *p = &pend[pend_n++];
-    double j = cfg.net_jitter_ms ? (double)(rng() % (2 * cfg.net_jitter_ms + 1)) - cfg.net_jitter_ms : 0;
-    p->due = now_ms() + cfg.net_delay_ms + j;
-    p->obj = obj; p->seq = seq; p->relobj = relobj;
-    memcpy(p->hb, hb, sizeof p->hb);
-    p->has_extra = extra != NULL;
-    if (extra) memcpy(p->extra, extra, sizeof p->extra);
-    net_delayed++;
-}
-
-static void netsim_deliver(void)
-{
-    double t = now_ms();
-    for (int i = 0; i < pend_n;) {
-        if (pend[i].due <= t) {
-            pending_t p = pend[i];
-            pend[i] = pend[--pend_n];        /* order not kept: jitter reorders, like a real network */
-            o_recv_hb(p.obj, p.seq, p.relobj, p.hb, p.has_extra ? p.extra : NULL);
-        } else {
-            i++;
-        }
-    }
-}
-
 /* ---------- ghost hooks: telemetry, local player, and the avatar fixes' extension points ---------- */
 
 static void tel_remote_frame(int after);
@@ -251,9 +205,186 @@ static send_decide_t o_send_decide;
 static send_t o_send;
 static steer_t o_steer;
 
+/* The engine's remote ghost of obj, or NULL. */
+static uint8_t *remote_ghost(int obj)
+{
+    uint8_t *hash = VA(A_REMOTE_GHOSTS);
+    uint8_t ***buckets = *(uint8_t ****)(hash + 4);
+    uint32_t n = *(uint32_t *)(hash + 8);
+    for (uint32_t i = 0; buckets && i < n; i++)
+        for (uint8_t **node = buckets[i]; node; node = (uint8_t **)node[1])
+            if (node[0] && FLD(node[0], RG_OBJ, int) == obj) return node[0];
+    return NULL;
+}
+
+/* ---------- QA network impairment: delay, jitter, loss on incoming ghost heartbeats ----------
+ * The game's transport is DirectPlay (the exe also imports 19 WS2_32 functions, use unknown, probably the global
+ * server), so instead of a UDP relay the impairment sits in front of the stock heartbeat message handlers: each message
+ * is copied as it arrives (they all point into one receive buffer) and its handler runs when netsim.h says it is due.
+ * In front of the handlers, not of 0x5539d0 behind them: they fill what their message lacks (a mode, a position) from
+ * the ghost's newest state, which must be the state at delivery. Both machines apply it, so each direction sees the
+ * configured one-way delay. All of its hooks or none: net_ready stays 0 and the detours pass through. */
+
+typedef void(__cdecl *hb_full_t)(int obj, int seq, int relobj, uint8_t *hb, int16_t *extra);
+typedef void(__cdecl *hb_msg_t)(int obj, int seq, uint8_t *msg);
+typedef void(__cdecl *remote_remove_t)(int obj);
+typedef void(__cdecl *ghost_owner_t)(int obj, int hosted_here);
+static hb_full_t o_hb_full;
+static hb_msg_t o_hb_norm, o_hb_mini, o_hb_obj, o_hb_rot, o_hb_ai;
+static remote_remove_t o_remote_remove;
+static ghost_owner_t o_ghost_owner;
+static net_queue_t net_q;
+static int net_ready;
+static unsigned net_dropped, net_delayed, net_delivered, net_resent, net_flushed, net_early, net_ignored;
+static int net_most;                /* the longest the queue got */
+
+static int netsim_on(void) { return net_on(&cfg.net); }
+
+/* Telemetry: what became of one heartbeat message. delay = since it arrived. */
+static void tel_net(const net_msg_t *m, const char *event, double t)
+{
+    if (!g_tel) return;
+    int flags = m->kind <= NET_TERSE ? FLD(m->data, HB_FLAGS, uint16_t) : -1;   /* the short messages carry none */
+    fprintf(g_tel, "D,%.3f,%u,%d,%u,%s,%s,%d,%.3f,", t, sim_ms(), m->obj, (unsigned)m->seq & 0xffff, event,
+            net_kind_name(m->kind), net_guaranteed(m->kind), t - m->arrived);
+    fprintf(g_tel, flags < 0 ? "-1\n" : "%04x\n", (unsigned)flags);
+}
+
+static void net_run(net_msg_t *m)
+{
+    switch (m->kind) {
+    case NET_FULL: o_hb_full(m->obj, m->seq, m->relobj, m->data, m->has_extra ? m->extra : NULL); break;
+    case NET_MINI: o_hb_mini(m->obj, m->seq, m->data); break;
+    case NET_OBJ:  o_hb_obj(m->obj, m->seq, m->data); break;
+    case NET_ROT:  o_hb_rot(m->obj, m->seq, m->data); break;
+    case NET_AI:   o_hb_ai(m->obj, m->seq, m->data); break;
+    default:       o_hb_norm(m->obj, m->seq, m->data); break;
+    }
+}
+
+static void net_deliver(int i, double t)
+{
+    net_msg_t m;
+    net_take(&net_q, i, &m);
+    net_delivered++;
+    tel_net(&m, "delivered", t);
+    net_run(&m);
+}
+
+/* Every ghost frame, before the remote ghosts move. */
+static void netsim_tick(void)
+{
+    int i;
+    double t = now_ms();
+    while ((i = net_next(&net_q, t)) >= 0) net_deliver(i, t);
+}
+
+static void net_arrive(int kind, int obj, int seq, int relobj, const uint8_t *msg, const int16_t *extra)
+{
+    net_msg_t m = { .arrived = now_ms(), .obj = obj, .seq = seq, .relobj = relobj, .kind = kind, .has_extra = extra != NULL };
+    int retries;
+    memcpy(m.data, msg, net_payload(kind));
+    if (extra) memcpy(m.extra, extra, sizeof m.extra);
+    if (!remote_ghost(obj)) {           /* the handlers ignore it; held, it could reach a ghost created meanwhile */
+        net_ignored++;
+        tel_net(&m, "ignored", m.arrived);
+        return;
+    }
+    if (!net_schedule(&net_q, &cfg.net, m.arrived, obj, net_guaranteed(kind), &m.due, &retries)) {
+        net_dropped++;
+        tel_net(&m, "dropped", m.arrived);
+        return;
+    }
+    while (net_q.n == NET_QUEUE) {      /* full: the next one goes early (nothing is lost, the order is kept) */
+        net_early++;
+        net_deliver(net_next(&net_q, HUGE_VAL), m.arrived);
+    }
+    *net_push(&net_q) = m;
+    net_delayed++;
+    net_resent += retries;
+    if (net_q.n > net_most) net_most = net_q.n;
+}
+
+static void __cdecl hk_hb_full(int obj, int seq, int relobj, uint8_t *hb, int16_t *extra)
+{
+    if (net_ready) net_arrive(NET_FULL, obj, seq, relobj, hb, extra);
+    else o_hb_full(obj, seq, relobj, hb, extra);
+}
+
+static void __cdecl hk_hb_norm(int obj, int seq, uint8_t *msg)
+{
+    if (net_ready) net_arrive(net_norm_kind(FLD(msg, HB_FLAGS, uint16_t)), obj, seq, 0, msg, NULL);
+    else o_hb_norm(obj, seq, msg);
+}
+
+#define HB_DETOUR(name, kind) \
+    static void __cdecl hk_##name(int obj, int seq, uint8_t *msg) \
+    { \
+        if (net_ready) net_arrive(kind, obj, seq, 0, msg, NULL); \
+        else o_##name(obj, seq, msg); \
+    }
+HB_DETOUR(hb_mini, NET_MINI)
+HB_DETOUR(hb_obj, NET_OBJ)
+HB_DETOUR(hb_rot, NET_ROT)
+HB_DETOUR(hb_ai, NET_AI)
+
+/* Drop what is pending for a ghost whose sequence numbers start again: an old number would become its newest, and
+ * the engine would reject the new sender's until they pass it. */
+static void net_flush(int obj, const char *why)
+{
+    net_msg_t m;
+    int i, n = 0;
+    for (; (i = net_find(&net_q, obj)) >= 0; n++) {
+        net_take(&net_q, i, &m);
+        tel_net(&m, "flushed", now_ms());
+    }
+    net_flushed += n;
+    if (n) logf_("netsim ghost %d %s: %d pending heartbeats flushed", obj, why, n);
+}
+
+/* A remote ghost goes (its object or player left; a mission change removes them all): the id may be used again. */
+static void __cdecl hk_remote_remove(int obj)
+{
+    o_remote_remove(obj);
+    if (!remote_ghost(obj)) net_flush(obj, "removed");   /* the engine keeps a loaded one before its first frame (0x20000) */
+}
+
+/* Another machine owns the object now and numbers its heartbeats from 1; the ghost stays. */
+static void __cdecl hk_ghost_owner(int obj, int hosted_here)
+{
+    o_ghost_owner(obj, hosted_here);
+    net_flush(obj, "has a new owner");
+}
+
+static void netsim_init(void)
+{
+    static const struct { uintptr_t va; const char *sig; size_t n; void *det; void **orig; const char *name; } h[] = {
+#define NET_HOOK(va, sig, name) { va, sig, sizeof(sig) - 1, hk_##name, (void **)&o_##name, #name }
+        NET_HOOK(A_HB_FULL, SIG_HB_FULL, hb_full),
+        NET_HOOK(A_HB_NORM, SIG_HB_NORM, hb_norm),
+        NET_HOOK(A_HB_MINI, SIG_HB_FILL, hb_mini),
+        NET_HOOK(A_HB_OBJ, SIG_HB_FILL, hb_obj),
+        NET_HOOK(A_HB_ROT, SIG_HB_FILL, hb_rot),
+        NET_HOOK(A_HB_AI, SIG_HB_FILL, hb_ai),
+        NET_HOOK(A_REMOTE_REMOVE, SIG_REMOTE_REMOVE, remote_remove),
+        NET_HOOK(A_GHOST_OWNER, SIG_GHOST_OWNER, ghost_owner),
+#undef NET_HOOK
+    };
+    enum { N = sizeof h / sizeof h[0] };
+    if (!o_ghost_frame) { logf_("netsim: hook failed, off (no ghost_frame hook, nothing would deliver)"); return; }
+    for (int i = 0; i < N; i++)
+        if (!sig_ok(h[i].va, h[i].sig, h[i].n)) { logf_("netsim: off, %s", sig_mismatch(h[i].va)); return; }
+    for (int i = 0; i < N; i++)
+        if (!hook(h[i].va, h[i].det, h[i].orig, h[i].name)) { logf_("netsim: hook failed, off"); return; }
+    net_q.rng = net_seed_state(cfg.net.seed);
+    net_ready = 1;
+    logf_("netsim: delay %d ms, jitter +-%d ms, loss %d%%, seed %d, %s", cfg.net.delay_ms, cfg.net.jitter_ms,
+          cfg.net.loss_pct, cfg.net.seed, cfg.net.reorder ? "REORDERED (stress)" : "in order");
+}
+
 static void __cdecl hk_ghost_frame(int dt_ms)
 {
-    if (o_recv_hb) netsim_deliver();
+    if (net_ready) netsim_tick();
     if (g_tel && !o_steer) tel_remote_frame(0);
     o_ghost_frame(dt_ms);
     if (g_tel && !o_steer) tel_remote_frame(1);
@@ -458,10 +589,11 @@ static void load_config(const char *ini, const char *dir)
     cfg.telemetry = GetPrivateProfileIntA("T2MPFix", "telemetry", 0, ini);
     cfg.qa = GetPrivateProfileIntA("qa", "enable", 0, ini);
     g_hook_mask = GetPrivateProfileIntA("qa", "hooks", 31, ini);   /* bisecting aid */
-    cfg.net_delay_ms = GetPrivateProfileIntA("qa", "net_delay_ms", 0, ini);
-    cfg.net_jitter_ms = GetPrivateProfileIntA("qa", "net_jitter_ms", 0, ini);
-    cfg.net_loss_pct = GetPrivateProfileIntA("qa", "net_loss_pct", 0, ini);
-    cfg.net_seed = GetPrivateProfileIntA("qa", "net_seed", 1, ini);
+    cfg.net.delay_ms = GetPrivateProfileIntA("qa", "net_delay_ms", 0, ini);
+    cfg.net.jitter_ms = GetPrivateProfileIntA("qa", "net_jitter_ms", 0, ini);
+    cfg.net.loss_pct = GetPrivateProfileIntA("qa", "net_loss_pct", 0, ini);
+    cfg.net.seed = GetPrivateProfileIntA("qa", "net_seed", 1, ini);
+    cfg.net.reorder = GetPrivateProfileIntA("qa", "net_reorder", 0, ini);   /* stress: not what the transport does */
     char bot[MAX_PATH] = "";
     GetPrivateProfileStringA("qa", "bot", "", bot, sizeof bot, ini);
     if (bot[0]) snprintf(cfg.bot, sizeof cfg.bot, "%s%s", dir, bot);
@@ -537,11 +669,7 @@ static void init(void)
     GHOST_HOOK(need, HK_STEER, A_REMOTE_STEER, SIG_REMOTE_STEER, hk_steer, &o_steer, "remote_steer");
     if (ghost_send_force && !o_send_decide) { ghost_send_force = NULL; logf_("send_fix: hook failed, off"); }
     if (ghost_steer_pre && !o_steer) { ghost_steer_pre = NULL; ghost_steer_post = NULL; logf_("recv_fix: hook failed, off"); }
-    if (netsim_on() && o_ghost_frame && SIG(A_RECV_HEARTBEAT, SIG_RECV_HEARTBEAT)) {
-        hook(A_RECV_HEARTBEAT, hk_recv_hb, (void **)&o_recv_hb, "recv_heartbeat");
-        logf_("netsim: delay %d ms, jitter +-%d ms, loss %d%%, seed %d", cfg.net_delay_ms, cfg.net_jitter_ms,
-              cfg.net_loss_pct, cfg.net_seed);
-    }
+    if (netsim_on()) netsim_init();
     if (cfg.qa || any_tick) qa_init(dir, cfg.qa, any_tick);
 }
 
@@ -552,6 +680,9 @@ static void shutdown_(int process_exit)
     if (!g_log) return;
     for (int i = 0; i < N_FIXES; i++)
         if (fix_on[i] && fixes[i]->exit) fixes[i]->exit();
+    if (net_ready) logf_("netsim totals: delivered %u, retransmitted %u, flushed %u, ignored %u (no ghost), early %u (queue "
+                         "full), pending %d, longest queue %d", net_delivered, net_resent, net_flushed, net_ignored,
+                         net_early, net_q.n, net_most);
     logf_("exit: frames %u, netsim delayed %u dropped %u; %s (%d hooks, %s)", g_frames, net_delayed, net_dropped,
           detach_note(process_exit, g_hooked), g_hooked, g_pinned ? "pinned" : "not pinned");
     FILE *t = g_tel, *l = g_log;

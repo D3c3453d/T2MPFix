@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # A/B test: one moving player (bot), one observer; same session flow for every mode.
 #   run_ab.sh <seconds> <mode>...       modes: stock fixed send_only recv_only steer_only
-#   env: MOVER=host|client1 (default client1), BOT=<tools/qa/bots/ name> for the mover (default walker), NETSIM
+#   env: MOVER=host|client1 (default client1), BOT=<tools/qa/bots/ name> for the mover (default walker), NETSIM,
+#        NET_REORDER=1 (with NETSIM: the stress mode in which messages overtake each other, which the game's transport
+#        doesn't do; the folder gets _reorder after _net…, so regress.sh's "latest" can't pick it up)
 # Results: tools/qa/results/<stamp>_<mode>/{host,client1}_tel.csv, {host,client1}_T2MPFix.log, meta.json (lanes.py
 # meta: mode, ini, DLL and FM SHA-256 per lane), summary.json (with that meta) and quit.txt (each run ends with a
 # normal quit, client1 then host: `lanes.py quit_games`)
-# Exit 1 (each with a FAIL line) if NETSIM is malformed (before any lane is touched), a setup, launch or kill fails, a
+# Exit 1 (each with a FAIL line) if NETSIM or NET_REORDER is malformed (before any lane is touched), a setup, launch or kill fails, a
 # lane didn't run what was asked (lanes.py check_ran: ini, DLL hash, the log's active fixes, hooks and netsim), the
 # session doesn't start, the quit isn't normal (or a net run's exit line says netsim delayed 0), analyze.py fails, or a
 # crash dump appears (also one that a retry's setup kept in results/lanes/). A retried start prints "retry".
@@ -16,13 +18,14 @@ secs=$1; shift
 mover=${MOVER:-client1}   # which lane runs the moving bot
 bot=${BOT:-walker}        # which bot it runs (tools/qa/bots/<bot>.txt)
 [ -f "bots/$bot.txt" ] || { echo "no bot bots/$bot.txt"; exit 1; }
-python3 -I lanes.py parse_netsim "${NETSIM:-}" >/dev/null || exit 1
+python3 -I lanes.py parse_netsim "${NETSIM:-}" "${NET_REORDER:-}" >/dev/null || exit 1
+[ "${NET_REORDER:-0}" = 1 ] && reorder=_reorder || reorder=
 stamp=$(date +%Y%m%d_%H%M%S)
 fail=0
 mkdir -p results; marker=$(mktemp -p results .run_ab_start.XXXXXX)   # crash dumps newer than this are this run's
 trap 'rm -f "$marker"' EXIT
 for mode in "$@"; do
-  out=results/${stamp}_${mode}_${mover}${NETSIM:+_net${NETSIM//,/-}}${STEER:+_steer$STEER}${BOT:+_$BOT}
+  out=results/${stamp}_${mode}_${mover}${NETSIM:+_net${NETSIM//,/-}}${reorder}${STEER:+_steer$STEER}${BOT:+_$BOT}
   mkdir -p "$out"
   if [ "$mover" = host ]; then bots="host:$bot client1:idle"; else bots="host:idle client1:$bot"; fi
   started=0

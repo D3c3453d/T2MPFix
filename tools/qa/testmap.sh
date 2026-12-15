@@ -9,10 +9,10 @@
 #   4. game runs 2 and 3: the lava targets with damage_fix=0, then with damage_fix=1 (it kills the player).
 #   testmap.sh [testmap.py options for run 1, e.g. --shots]
 # Env: MODE (lanes.py setup mode, default stock), SKIP_OFFLINE=1, SKIP_LAVA=1, T2_WORKSPACE (default two levels above
-# the repo). The game runs ignore the caller's FM, FM_DIR, DAMAGE, MAXP, STEER and NETSIM: they install the FM checked
+# the repo). The game runs ignore the caller's FM, FM_DIR, DAMAGE, MAXP, STEER, NETSIM, NET_REORDER: they install the FM checked
 # above and verify its hash in the lane. Prints one line per target; exits 1 if anything fails, including a crash dump
 # from any game run of this script (also one found only when the next setup keeps it) or a failed restore. The host lane
-# is always restored at the end (no FM, stock, idle, with none of the caller's FM/DAMAGE/MAXP/STEER/NETSIM), as after
+# is always restored at the end (no FM, stock, idle, with none of the caller's FM/DAMAGE/MAXP/STEER/NETSIM…), as after
 # any manual run, and checked (no FMs/, no active fm line). Each game run's evidence (T2MPFix.log, telemetry, crash.dmp)
 # is kept by lanes.py setup in results/lanes/<time>_host/.
 set -uo pipefail
@@ -51,7 +51,7 @@ result $? "zones.json matches spec.py (else rebuild: tools/testmap/build.sh)"
 [ "$fail" = 0 ] || { echo "FAIL before the game runs"; exit 1; }
 
 python3 -I lanes.py check_unlocked || exit 1
-clean_env() { env -u FM -u FM_DIR -u DAMAGE -u MAXP -u STEER -u NETSIM "$@"; }
+clean_env() { env -u FM -u FM_DIR -u DAMAGE -u MAXP -u STEER -u NETSIM -u NET_REORDER "$@"; }
 restore() {   # the host lane as before any run: stock, idle, no FM; returns 1 if that did not work (review T10)
   python3 -I lanes.py kill >/dev/null || { echo "FAIL restore: lanes.py kill"; return 1; }
   clean_env python3 -I lanes.py setup stock host:idle >/dev/null || { echo "FAIL restore: lanes.py setup"; return 1; }

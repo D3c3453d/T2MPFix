@@ -8,7 +8,10 @@ A bar whose metric is missing or None FAILS (the run could not show it: old tele
 A report-only line never fails: it is a known defect or an unknown, printed with its reason and the item that ends it.
 Each threshold sits between the healthy values and the broken synthetic traces of test_bars.py; "healthy" is the 16
 regress runs of 2026-12-10 on DLL d87924d3 (two runs per scenario, re-analyzed by the item-1b analyze.py; per-scenario
-values in the derivation comments, Observed). Netsim is 60+-30 ms/2 % (seed 1) and 150+-75 ms/10 % (seed 7).
+values in the derivation comments, Observed). Netsim is 60+-30 ms/2 % (seed 1; client1 gets seed + 1000) and 150+-75 ms/10 % (seed 7), since refine
+item 9a a model of the game's transport (mod/src/netsim.h): the net bars' healthy values are the runs of 2026-12-15 on its
+DLLs (docs/results/2026-12-15-realistic-netsim.md). There a lost guaranteed heartbeat (a mode change, a stock stop) comes one
+round trip later, 120 or 300 ms, and holds up the ones behind it: at 10 % loss one in ten does, one in a hundred twice.
 """
 import json, sys
 
@@ -33,18 +36,19 @@ LOCAL_MODE = [
     ('mode_missed', '==', 0, 'healthy 0 on localhost in every scenario'),
     ('mode_lag_ms_max', '<', 60, 'healthy 19-24 ms on localhost in every scenario'),
 ]
-NET_MODE = [  # report-only: netsim fills the mode at arrival and reorders until item 9a
-    ('mode_mismatch_frames', 'netsim fills the mode at arrival, drops guaranteed messages and reorders until item 9a '
-                             '(healthy 241-1314 under netsim, 0 on localhost)'),
-    ('mode_missed', 'the same netsim defect, until item 9a (healthy 0-1)'),
-    ('mode_lag_ms_max', 'the same netsim defect, until item 9a (healthy 107-243)'),
+NET = [   # the mode bars were report-only until item 9a: the old netsim filled the mode at arrival (241-1501 mismatch frames)
+    ('mode_mismatch_frames', '==', 0, 'healthy 0 (DLL d87924d3 and its netsim: 241-1501)'),
+    ('mode_missed', '==', 0, 'healthy 0: mode changes go guaranteed'),
+    ('net_guaranteed_sent', '>=', 5, 'healthy 10 (the walker\'s mode changes): fewer and the next bar proves nothing'),
+    ('net_guaranteed_undelivered', '==', 0, 'the netsim never loses a guaranteed heartbeat'),
+    ('net_out_of_order', '==', 0, 'the netsim keeps each ghost\'s order (NET_REORDER=1, the stress mode: hundreds)'),
 ]
 FIXED = [
     ('fixed_frames', 'eq', 'frames', 'every frame steered by recv_fix from 2 s into the run'),
     ('path_dev_max', '<', 0.5, 'healthy 0.049-0.195'),
     ('frames_off_path_gt1', '==', 0, 'healthy 0'),
     ('jumps_gt3', '==', 0, 'healthy 0 (every stock-like run has 1, at its start)'),
-    ('freeze_max_ms', '<', 300, 'healthy 0 / 66-67 / 125-136 (localhost / 60 / 150); freezing 1.35 s: 1350'),
+    ('freeze_max_ms', '<', 300, 'healthy 0 / 12-78 (localhost / 60); freezing 1.35 s: 1350'),
     ('rest_stops_off', '==', 0, 'healthy 0 (stock-like 5-7 of 7)'),
     ('rest_err_max', '<', 0.2, 'healthy 0.046-0.049; two lost "stopped" heartbeats leave 0.24 (item 7)'),
     ('path_len_ratio', 'range', (0.9, 1.15), 'healthy 1.000-1.054; stock-like 1.110-1.208'),
@@ -55,11 +59,11 @@ REPORT_FIXED = [
                             'R.after; healthy 0.122-0.200)'),
 ]
 REPORT_NET = [
-    ('frozen_moving_pct', 'recv_fix freezes moving frames under loss until item 5b (healthy 1.21-1.37 / 12.34-13.54 % at '
+    ('frozen_moving_pct', 'recv_fix freezes moving frames under loss until item 5b (healthy 1.12-1.52 / 12.22-14.86 % at '
                           '60 / 150; localhost has a bar)'),
-    ('moving_held', 'held frames while the truth moves: the loss stutter of item 5b (healthy 0)'),
-    ('moving_fallback', 'the placement fallback of item 5c (healthy 0; seen at 150+-75/20 %)'),
-    ('moving_extrapolated', 'extrapolation under loss, item 5b (healthy 4-59 frames)'),
+    ('moving_held', 'held frames while the truth moves: the loss stutter of item 5b (healthy 0 / 0-24)'),
+    ('moving_fallback', 'the placement fallback of item 5c (healthy 0 / 0-2)'),
+    ('moving_extrapolated', 'extrapolation under loss, item 5b (healthy 1-7 / 43-70 frames)'),
 ]
 
 def merged(*groups):
@@ -87,17 +91,28 @@ BARS = {
         ('moving_interpolated', 'eq', 'moving_frames', 'healthy: every moving frame interpolated on localhost'),
         ('moving_fallback', '==', 0, 'healthy 0'),
         ('frozen_moving_pct', '<', 1, 'healthy 0-0.04 % on localhost (the loss stutter of item 5b needs loss)')]),
-    'fixed_net60': merged(COMMON, FIXED, [
-        ('lag_ms_p95', '<', 400, 'healthy 242-243'),
-        ('speed_err_p95', '<', 4, 'healthy 2.62-2.66 (session 1: < 4)'),
-        ('hb_gap_moving_max_ms', '<', 500, 'healthy 154'),
-        ('heartbeats_per_s', '>=', 10, 'healthy 15.8-15.9'),
-        ('facing_err_max', '<', 10, 'healthy 5.0-6.2 deg')]),
-    'fixed_net150': merged(COMMON, FIXED, [
-        ('lag_ms_p95', '<', 700, 'healthy 407-410'),
-        ('hb_gap_moving_max_ms', '<', 800, 'healthy 254-256'),
-        ('heartbeats_per_s', '>=', 8, 'healthy 11.6-11.7 (16.6 sent, 70 % seen)'),
-        ('facing_err_max', '<', 15, 'healthy 9.4 deg')]),
+    'fixed_net60': merged(COMMON, FIXED, NET, [
+        ('path_dev_max', '<', 0.5, 'healthy 0.064-0.300'),
+        ('lag_ms_p95', '<', 400, 'healthy 241-242'),
+        ('speed_err_p95', '<', 4, 'healthy 2.39-2.60 (session 1: < 4)'),
+        ('hb_gap_moving_max_ms', '<', 500, 'healthy 143-199'),
+        ('heartbeats_per_s', '>=', 10, 'healthy 15.9-16.0'),
+        ('facing_err_max', '<', 10, 'healthy 4.0-5.7 deg'),
+        ('mode_lag_ms_max', '<', 400, 'healthy 105-223; two round trips: 60 + 30 + 2 x 120 + ~40 ms = 370')]),
+    'fixed_net150': merged(COMMON, FIXED, NET, [
+        # a gap of 400-530 ms behind a retransmitted heartbeat: recv_fix extrapolates 100 ms, then holds, and may overshoot
+        # a turn, a stop or a wall by 100 ms of the truth's speed (runs at 10 u/s, at most 15.4). Back to < 0.5 and 0
+        # frames (the bars until item 9a: healthy 0.136-0.309 on the old netsim) once items 5b and 5c are done.
+        ('path_dev_max', '<', 1.5, 'healthy 0.566-0.829; 100 ms at the fastest 15.4 u/s: 1.5'),
+        ('path_dev_p95', '<', 0.05, 'healthy 0.008-0.009: off the path only in such a gap; stock-like ~6'),
+        ('frames_off_path_gt1', '<=', 40, 'healthy 0; one overshoot held through a gap of two round trips: ~40 frames'),
+        ('freeze_max_ms', '<', 600, 'healthy 130-146 (old bar 300); two round trips: a gap of ~730 ms less ~180 buffered '
+                                    'and 100 extrapolated: ~450; freezing 1.35 s: 1350'),
+        ('lag_ms_p95', '<', 700, 'healthy 419-424'),
+        ('hb_gap_moving_max_ms', '<', 800, 'healthy 243-416; two round trips: ~730'),
+        ('heartbeats_per_s', '>=', 8, 'healthy 11.5-11.7 (16.6 sent, 10 % lost, the rest of the gap: two in one frame)'),
+        ('facing_err_max', '<', 15, 'healthy 5.9-9.1 deg'),
+        ('mode_lag_ms_max', '<', 1000, 'healthy 424-551; two round trips: 150 + 75 + 2 x 300 + ~40 ms = 865')]),
     'send_only': merged(COMMON, LOCAL_MODE, [
         ('heartbeats_per_s', '>=', 10, 'send_fix on the sender: healthy 16.6'),
         ('fixed_frames', '==', 0, 'stock steering on the receiver')]),
@@ -113,9 +128,9 @@ BARS = {
 REPORT = {
     'stock': [], 'send_only': [], 'recv_only': [], 'steer_only': [], 'mixed': [],
     'fixed': REPORT_FIXED,
-    'fixed_net60': REPORT_FIXED + NET_MODE + REPORT_NET,
-    'fixed_net150': REPORT_FIXED + NET_MODE + REPORT_NET + [
-        ('speed_err_p95', 'recv_fix stutters under loss until item 5b (healthy 5.17-5.28, stock 5.6-6.6)')],
+    'fixed_net60': REPORT_FIXED + REPORT_NET,
+    'fixed_net150': REPORT_FIXED + REPORT_NET + [
+        ('speed_err_p95', 'recv_fix stutters under loss until item 5b (healthy 5.94-6.08)')],
 }
 
 

@@ -2,8 +2,9 @@
 # A remote player's avatar on the test FM, per zone target: host = mover (testmap.py --marks on the host lane, the
 # zones' own steps), client1 = observer; one game run per mode (E2 and the teleport work once per run).
 #   fm_remote.sh <mode>...          modes as lanes.py setup (stock fixed send_only recv_only steer_only), each once
-# Env: ZONES (testmap.py --zones, default D,SF,LR,W,E,PT), NETSIM (as run_ab.sh: the same net_* in both lanes, in
-# meta.json's and summary.json's "netsim"; the folders get _net<d-j-l[-s]>), T2_WORKSPACE (default two levels above
+# Env: ZONES (testmap.py --zones, default D,SF,LR,W,E,PT), NETSIM (as run_ab.sh: the same net_* but net_seed in both lanes, in
+# meta.json's and summary.json's "netsim"; the folders get _net<d-j-l[-s]>), NET_REORDER=1 (run_ab.sh: the stress mode
+# that reorders messages; the folders get _reorder too), T2_WORKSPACE (default two levels above
 # the repo).
 # Before any game run: the modes are known, the FM matches its SHA256SUMS and the spec (gen.py --check, zones.json),
 # the desktop is unlocked. The game runs ignore the caller's FM, FM_DIR, DAMAGE, MAXP and STEER (as testmap.sh),
@@ -13,7 +14,7 @@
 # Results: tools/qa/results/<stamp>_fm_<mode>/ with {host,client1}_tel.csv, the logs, meta.json, testmap.json (the
 # local judges, each target's mark), testmap.txt, summary.json (analyze.py: host's true path vs client1's avatar,
 # a window per target) and, for all measured modes, results/<stamp>_fm_table.md (fm_table.py).
-# Exit 1 if NETSIM is malformed, a setup, launch, check_ran or the quit fails, a session does not start, testmap.py,
+# Exit 1 if NETSIM or NET_REORDER is malformed, a setup, launch, check_ran or the quit fails, a session does not start, testmap.py,
 # analyze.py or fm_table.py give no result, a crash
 # dump appears (also one kept by a retry's setup) or the restore fails. Local target FAILs are reported in
 # testmap.txt and the table but are not fatal (the avatar is measured anyway). Both lanes are restored at the end
@@ -30,7 +31,8 @@ stamp=$(date +%Y%m%d_%H%M%S)
 fail=0
 [ $# -gt 0 ] || { echo "usage: fm_remote.sh <mode>..."; exit 1; }
 net=${NETSIM:-}
-python3 -I lanes.py parse_netsim "$net" >/dev/null || exit 1
+python3 -I lanes.py parse_netsim "$net" "${NET_REORDER:-}" >/dev/null || exit 1
+[ "${NET_REORDER:-0}" = 1 ] && reorder=1 || reorder=
 python3 -I - "$@" <<'EOF' || exit 1
 import sys; sys.path.insert(0, '.')
 import lanes
@@ -51,8 +53,10 @@ ok=$?; rm -rf "$tmp"
 [ $ok = 0 ] || { echo "FAIL zones.json does not match spec.py (rebuild: tools/testmap/build.sh)"; exit 1; }
 python3 -I lanes.py check_unlocked || exit 1
 
-clean_env() { env -u FM -u FM_DIR -u DAMAGE -u MAXP -u STEER -u NETSIM "$@"; }
-run_env() { clean_env ${net:+NETSIM=$net} "$@"; }   # a game run: only the caller's NETSIM gets through
+clean_env() { env -u FM -u FM_DIR -u DAMAGE -u MAXP -u STEER -u NETSIM -u NET_REORDER "$@"; }
+run_env() {   # a game run: only the caller's NETSIM and NET_REORDER get through
+  clean_env ${net:+NETSIM=$net} ${reorder:+NET_REORDER=1} "$@"
+}
 restore() {   # both lanes as before any run: stock, idle, no FM; returns 1 if that did not work
   python3 -I lanes.py kill >/dev/null || { echo "FAIL restore: kill"; return 1; }
   clean_env python3 -I lanes.py setup stock host:idle client1:idle >/dev/null ||
@@ -78,7 +82,7 @@ EOF
 }
 dirs=()
 for mode in "$@"; do
-  out=results/${stamp}_fm_${mode}${net:+_net${net//,/-}}
+  out=results/${stamp}_fm_${mode}${net:+_net${net//,/-}}${reorder:+_reorder}
   mkdir -p "$out"
   started=0
   for try in 1 2; do    # injected menu clicks are occasionally dropped; relaunch once

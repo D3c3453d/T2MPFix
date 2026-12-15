@@ -6,11 +6,11 @@
 # PASS with 1: T2MPFix.log shows local-only damage applied (and the screenshot shows the player dying).
 # PASS with 0: the fix is logged off, no damage is applied (stock: lava does nothing in multiplayer).
 # Temporarily sets starting_mission 15 in the host lane's USER.CFG and restores it afterwards.
-# Ignores the caller's NETSIM, STEER, FM, FM_DIR, MAXP. FAIL also on a failed setup, launch or check_ran and a crash dump.
+# Ignores the caller's NETSIM, NET_REORDER, STEER, FM, FM_DIR, MAXP. FAIL also on a failed setup, launch or check_ran and a crash dump.
 # Known gap (item 13): with 0 it can't FAIL on wrong lava behaviour (it counts a line only damage_fix=1 writes), and with
 # 1 it doesn't check the death; testmap.py's lava judge does both.
 set -uo pipefail
-unset NETSIM STEER FM FM_DIR MAXP
+unset NETSIM NET_REORDER STEER FM FM_DIR MAXP
 test=${T2_TEST_DIR:?set T2_TEST_DIR to the Windows folder that holds the test lanes, as a WSL path}
 cd "$(dirname "$0")"
 python3 -I lanes.py check_unlocked || exit 1

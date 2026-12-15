@@ -6,11 +6,11 @@
 # PASS: in each of the N lanes' telemetry, every 1-s window of the last 60 s shows exactly N-1 remote players; the
 # host log shows the cap set to N+1; every extra lane stays out of the mission (screenshot in shots/players<N>_<lane>).
 # Needs lanes host, client1..client(N-1) and the extras (tools/make_lane.sh, about 1 GB each) and N+extras instances'
-# worth of RAM. Ignores the caller's NETSIM, STEER, FM, FM_DIR, DAMAGE (stock with max_players only). FAIL also on a
+# worth of RAM. Ignores the caller's NETSIM, NET_REORDER, STEER, FM, FM_DIR, DAMAGE (stock with max_players only). FAIL also on a
 # failed setup, launch or check_ran (lanes.py: each lane's ini, DLL hash, active fixes) and on a crash dump.
 # Known gap: an extra lane whose join click was dropped reads as "kept out" (it never asked to join).
 set -uo pipefail
-unset NETSIM STEER FM FM_DIR DAMAGE
+unset NETSIM NET_REORDER STEER FM FM_DIR DAMAGE
 test=${T2_TEST_DIR:?set T2_TEST_DIR to the Windows folder that holds the test lanes, as a WSL path}
 cd "$(dirname "$0")"
 python3 -I lanes.py check_unlocked || exit 1

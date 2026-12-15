@@ -97,6 +97,18 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                per change: each time the sender's mode changes to m (mode_changes), the avatar must show m within
                MODE_SHOWN_MS: else it counts in mode_missed / mode_missed_by {m: n}; mode_lag_ms p50/max is the time
                from the sender's change to the avatar's. mode_true_s / mode_shown_s: seconds per mode on each side.
+  net_*        (only with the DLL's netsim, refine item 9a: the receiver's D rows, one per heartbeat message of any
+               ghost and what became of it: D, t, sim, obj, seq, event (delivered to the engine's handler | dropped |
+               flushed: its ghost was removed or changed owner | ignored: it has no ghost), message (full norm terse mini obj rot ai), guaranteed (0|1), ms since it
+               arrived, flags (hex, -1: the message carries none)). H rows can't show this: two heartbeats delivered in
+               one frame log one H row, and a late one that the engine takes only its mode from never becomes the newest.
+               net_delivered / net_dropped / net_flushed count the ghost's rows in the window, net_delay_ms p50/max the
+               time the delivered ones were held. net_guaranteed_sent: the sender's S rows with flags & GUARANTEED
+               (0x805: bit 0 goes as a NormHB, 0x804 as a FullHB, both guaranteed), without the last NET_SETTLE ms of the
+               receiver's telemetry and the flushed ones; net_guaranteed_undelivered those whose seq has no delivered row after the send
+               (0 says nothing in a window with net_guaranteed_sent 0),
+               net_guaranteed_ms_max the longest time from such a send to its delivery. net_out_of_order: delivered
+               messages whose seq is not newer than the one delivered before (0 but in the stress mode NET_REORDER=1).
 Teleports: a step of more than TELEPORT (3) units between two of the sender's L rows (a QA place, a teleport trap)
 breaks the true path: path_dev and lag_ms never match the avatar onto the line between its ends, and sender_travelled
 leaves it out (a place is no travel and can't silence "barely moved").
@@ -125,6 +137,9 @@ MISSING_GAP = 100      # ms: a gap in the ghost's R rows (the window's edges inc
                        # avatar_missing_ms (10 frames at the lanes' 100 fps cap; the longest inside the windows of the
                        # 16 regress runs of 2026-12-10: 44 ms)
 FROZEN_MOVING = 4.0    # u/s and fraction: frozen_moving_pct (refine item 1b fixed this definition) counts the frames where
+GUARANTEED = 0x805     # S flags the sender picks a guaranteed message for (0x554dd2: & 0x804 FullHB, else bit 0 NormHB)
+NET_SETTLE = 5000      # ms: a guaranteed heartbeat sent this long before the receiver's telemetry ends must be delivered
+NET_LATE = 60000       # ms: a delivery later than this after the send is another message's
 FROZEN_RATIO = 0.2     # the lag-shifted truth moves at least FROZEN_MOVING and the avatar less than FROZEN_RATIO of that
 
 
@@ -166,6 +181,53 @@ def load(path):
             except (ValueError, IndexError):
                 pass  # a line cut off when the game was killed
     return L, R, H, S, M
+
+
+def load_net(path):
+    """The netsim's D rows (refine item 9a; none without netsim): [(t, obj, seq, event, message, guaranteed, held ms,
+    flags or None)] in file order."""
+    out = []
+    with open(path, newline='') as f:
+        for line in f:
+            p = line.rstrip('\n').split(',')
+            if p[0] != 'D':
+                continue
+            try:
+                fl = None if p[9] == '-1' else int(p[9], 16)
+                out.append((float(p[1]), int(p[3]), int(p[4]), p[5], p[6], int(p[7]), float(p[8]), fl))
+            except (ValueError, IndexError):
+                pass  # a line cut off when the game was killed
+    return out
+
+
+def net_metrics(S, D, t_end, inside):
+    """The net_* metrics (docstring): S the sender's S rows, D the ghost's D rows (load_net) in delivery order, t_end the
+    end of the receiver's telemetry, inside(t) the window. {} without D rows (no netsim, or a DLL before item 9a)."""
+    if not D:
+        return {}
+    got, older, last, gone = {}, [], None, {}
+    for d in D:
+        if d[3] == 'flushed':
+            gone.setdefault(d[2], []).append(d[0])
+        if d[3] == 'delivered':
+            got.setdefault(d[2], []).append(d[0])
+            if last is not None and not 0 < (d[2] - last) % 65536 < 32768:
+                older.append(d[0])
+            last = d[2]
+    sent = [s for s in S if s[6] & GUARANTEED and inside(s[0]) and s[0] <= t_end - NET_SETTLE
+            and not any(0 <= t - s[0] <= NET_LATE for t in gone.get(s[1], ()))]   # its ghost went first (a player left)
+    # at most NET_LATE after the send: the 16-bit seq comes round again after about an hour
+    took = [min((t - s[0] for t in got.get(s[1], ()) if 0 <= t - s[0] <= NET_LATE), default=None) for s in sent]
+    Dw = [d for d in D if inside(d[0])]
+    held = [d[6] for d in Dw if d[3] == 'delivered']
+    return {
+        'net_delivered': len(held), 'net_dropped': sum(d[3] == 'dropped' for d in Dw),
+        'net_flushed': sum(d[3] == 'flushed' for d in Dw),
+        'net_delay_ms_p50': rnd(pct(held, 0.5), 0), 'net_delay_ms_max': rnd(max(held, default=float('nan')), 0),
+        'net_guaranteed_sent': len(sent), 'net_guaranteed_undelivered': sum(x is None for x in took),
+        'net_guaranteed_ms_max': rnd(max((x for x in took if x is not None), default=float('nan')), 0),
+        'net_out_of_order': sum(inside(t) for t in older),
+    }
 
 
 def own_span(path):
@@ -813,6 +875,9 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     ghost, how, scores = pick_ghost(L, Lt, rows, S, H, t0, t1)
     rows = [r for r in rows if r['obj'] == ghost]
     H = [h for h in H if h[2] == ghost]
+    D = [d for d in load_net(receiver) if d[1] == ghost]
+    def net(inside):
+        return net_metrics(S, D, own1, lambda t: t0 <= t <= t1 and inside(t))
     pairs = match_heartbeats([s for s in S if t0 - 5000 <= s[0] <= t1], [h for h in H if t0 <= h[0] <= t1])
     # constant offset: median of displayed - true, using the best lag per frame (path matching)
     offs = []
@@ -834,7 +899,8 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     wanted = None
     if windows:
         wanted = [(a, b) for lab, a, b in spans if lab in windows]
-    out = summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, wanted, lift, facing)
+    in_spans = lambda spans_: lambda t: spans_ is None or any(a <= t < b for a, b in spans_)
+    out = summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, wanted, lift, facing) | net(in_spans(wanted))
     if windows and not wanted:
         out = {'error': f'no marks {sorted(windows)} in the sender telemetry'}
     out.update({
@@ -848,8 +914,9 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     out['warnings'] = [w for w in (out.get('warning'), off_warn) if w]
     labels = sorted({lab for lab, _, _ in spans})
     if labels:
-        out['windows'] = {lab: summarize(fr, L, Lt, rows, H, S, pairs, t0, t1,
-                                         [(a, b) for l2, a, b in spans if l2 == lab], lift, facing) for lab in labels}
+        of = {lab: [(a, b) for l2, a, b in spans if l2 == lab] for lab in labels}
+        out['windows'] = {lab: summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, of[lab], lift, facing)
+                          | net(in_spans(of[lab])) for lab in labels}
     return out
 
 

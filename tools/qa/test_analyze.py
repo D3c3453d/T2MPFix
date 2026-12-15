@@ -676,5 +676,78 @@ check(nearest(Lw, [0.0, 1000.0], (1.0, 0.0, 0.0), 1600.0) == (0.0, 500.0), "near
 Lr = [(0.0, 0.0, 0.0, 0.0), (100.0, 0.0, 0.0, 0.0), (200.0, 0.0, 0.0, 0.0)]
 check(nearest(Lr, [0.0, 100.0, 200.0], (0.0, 1.0, 0.0), 300.0) == (1.0, 100.0), "nearest: a tie goes to the latest point")
 check(math.isnan(nearest(Lw, [0.0, 1000.0], (0.0, 0.0, 0.0), 9000.0)[0]), "nearest: no segment in the window")
+
+# v. (refine item 9a) net_*: what the netsim's D rows say became of each heartbeat message
+from analyze import load_net, net_metrics
+def D(t, seq, event='delivered', msg='terse', guaranteed=0, held=100.0, obj=2, flags='0010'):
+    return f"D,{t:.3f},0,{obj},{seq},{event},{msg},{guaranteed},{held:.3f},{flags}"
+check(load_net(write([D(1, 7), D(2, 8, 'dropped', 'mini', flags='-1'), "H,3.000,0,2,9", "D,4.000,0,2"])) ==
+      [(1.0, 2, 7, 'delivered', 'terse', 0, 100.0, 0x10), (2.0, 2, 8, 'dropped', 'mini', 0, 100.0, None)], "load_net")
+def sends(flags):     # {seq: flags}, sent every 100 ms from t = 100 x seq
+    return [hb('S', 100 * q, 1, q, path(100 * q), fl) for q, fl in flags.items()]
+fl = {q: 0x10 for q in range(1, 80)} | {25: 0x11, 30: 0x814, 35: 0x801, 78: 0x11, 10: 0x11}
+def net_run(drop=(), late=(), gone=(), extra=(), r_end=None, **kw):
+    """Each heartbeat delivered 150 ms after its send, but those in drop and gone; late ones 600 ms after it."""
+    d = sorted((100 * q + (600 if q in late else 150), q) for q in fl if q not in drop and q not in gone)
+    rows = [D(t, q, guaranteed=int(bool(fl[q] & 0x805)), held=t - 100 * q) for t, q in d]
+    rows += [D(100 * q + 5, q, 'dropped', held=0) for q in drop]
+    end = [] if r_end is None else [f"M,{r_end}.000,0,quit"]
+    return analyze(sender(extra=sends(fl)), receiver(lambda t: lift(path(max(0, t - 150))), rows + list(extra) + end), **kw)
+n = net_run(r_end=13500)
+check((n['net_guaranteed_sent'], n['net_guaranteed_undelivered'], n['net_out_of_order']) == (4, 0, 0),
+      f"four guaranteed in the window (seq 10 is before it), all delivered in order: {n}")
+check(n['net_delivered'] == 60 and n['net_dropped'] == 0 and near(n['net_delay_ms_p50'], 150, 1)
+      and near(n['net_guaranteed_ms_max'], 150, 1), f"counts and delays of a healthy run: {n}")
+check(net_run()['net_guaranteed_sent'] == 2, "the receiver's last 5 s (it ends at 8050) don't judge: only seqs 25 and 30")
+n = net_run(drop=(26, 30), r_end=13500)
+check(n['net_dropped'] == 2 and n['net_guaranteed_undelivered'] == 1, f"a dropped guaranteed one is undelivered: {n}")
+check(net_run(gone=(25, 35), r_end=13500)['net_guaranteed_undelivered'] == 2, "no D row at all is undelivered too")
+n = net_run(late=(30,), r_end=13500)
+check(n['net_out_of_order'] == 1 and n['net_guaranteed_undelivered'] == 0 and near(n['net_guaranteed_ms_max'], 600, 1)
+      and near(n['net_delay_ms_max'], 600, 1), f"one late one overtaken by five is one out of order: {n}")
+check(net_run(extra=[D(5000, 900, obj=3), D(5001, 5, obj=3), D(5002, 40, 'flushed', obj=3)], r_end=13500)['net_out_of_order'] == 0,
+      "another ghost's rows don't count")
+check(net_run(extra=[D(7900, 99, 'flushed')], r_end=13500)['net_flushed'] == 1, "flushed")
+check('net_delivered' not in good, "no D rows: no net_* metrics (a bar on them fails)")
+S1 = [(0.0, 65535, 1, 0, 0, 0, 0x11, 0), (100.0, 0, 1, 0, 0, 0, 0x14, 0), (200.0, 1, 1, 0, 0, 0, 0x10, 0)]
+def dn(t, q): return (t, 2, q, 'delivered', 'norm', 1, 1.0, 0x11)
+w = net_metrics(S1, [dn(50.0, 65535), dn(150.0, 0), dn(250.0, 1)], 9999.0, lambda t: True)
+check((w['net_out_of_order'], w['net_guaranteed_sent'], w['net_guaranteed_undelivered']) == (0, 2, 0), f"seq wrap: {w}")
+w = net_metrics(S1, [dn(50.0, 65535), dn(60.0, 65535), dn(99999.0, 0)], 1e6, lambda t: True)
+check((w['net_out_of_order'], w['net_guaranteed_undelivered']) == (1, 1), f"a repeat is not newer; an hour later is another: {w}")
+w = net_metrics(S1, [dn(-5.0, 65535), dn(150.0, 0)], 9999.0, lambda t: True)
+check(w['net_guaranteed_undelivered'] == 1, f"delivered before it was sent is an older message: {w}")
+m2 = analyze(sender(extra=sends(fl) + ["M,2400.000,0,mark a", "M,3200.000,0,mark b"]),
+             receiver(lambda t: lift(path(max(0, t - 150))), [D(100 * q + 150, q) for q in fl if q != 30] + ["M,13500.000,0,quit"]))
+check((m2['windows']['a']['net_guaranteed_sent'], m2['windows']['a']['net_guaranteed_undelivered'],
+       m2['windows']['b']['net_guaranteed_sent'], m2['windows']['b']['net_guaranteed_undelivered']) == (2, 1, 2, 0),
+      f"per window: {m2['windows']['a']['net_guaranteed_sent']}")
+# w. (refine item 9a, from its review) the cases section v leaves open
+def sn(t, q, flags=0x11): return (t, q, 1, 0, 0, 0, flags, 0)
+def ev(t, q, event='delivered', held=1.0): return (t, 2, q, event, 'norm', 1, held, 0x11)
+yes = lambda t: True
+check(load_net(write(["D,1.000,0,2,7,delivered,terse,0,100.000,"])) == [], "a line cut before its flags")
+check(net_metrics([sn(0, 1, 0x800)], [ev(50, 9)], 9999, yes)['net_guaranteed_undelivered'] == 1, "0x800 alone is a FullHB")
+check(net_metrics([], [ev(1, 5), ev(2, 3), ev(3, 4)], 9999, yes)['net_out_of_order'] == 1, "each against the one before it")
+check(net_metrics([sn(0, 1)], [ev(50, 1), ev(900, 1)], 9999, yes)['net_guaranteed_ms_max'] == 50, "the first delivery counts")
+check(net_metrics([sn(0, 1)], [ev(30000, 1)], 99999, yes)['net_guaranteed_undelivered'] == 0, "30 s late is still delivered")
+w = net_metrics([], [ev(1, 1, held=100), ev(2, 2, held=200), ev(3, 3, held=300), ev(4, 4, 'flushed', 900)], 9999, yes)
+check((w['net_delay_ms_p50'], w['net_delay_ms_max']) == (200, 300), f"delays of the delivered ones only: {w}")
+w = net_metrics([], [ev(1, 1, 'dropped'), ev(2, 2, 'flushed'), ev(3, 9), ev(4, 8), ev(2000, 10)], 9999, lambda t: t >= 1000)
+check((w['net_delivered'], w['net_dropped'], w['net_flushed'], w['net_out_of_order']) == (1, 0, 0, 0), f"the window: {w}")
+w = net_metrics([sn(1000, 1), sn(1050, 2)], [ev(1000, 1)], 6000, yes)
+check((w['net_guaranteed_sent'], w['net_guaranteed_undelivered']) == (1, 0), f"NET_SETTLE's and 0 ms edges: {w}")
+marks = ["M,2400.000,0,mark a", "M,3250.000,0,mark b", "M,4050.000,0,mark a"]
+def win(**kw):
+    return analyze(sender(extra=sends(fl) + marks), receiver(lambda t: lift(path(max(0, t - 150))),
+                   [D(100 * q + 150, q) for q in fl] + ["M,13500.000,0,quit"]), **kw)
+wa, wb, m3 = win(windows=['a']), win(windows=['b']), win()
+check(wb['net_delivered'] == 8 and wb['net_guaranteed_sent'] == 1, f"--window b: {wb['net_delivered']}")
+check(wa['net_delivered'] == m3['windows']['a']['net_delivered'] == 8 + 40, f"--window a, its two spans, the end mark's row in b only: {wa['net_delivered']}")
+w = net_metrics([sn(0, 1), sn(100, 2)], [ev(50, 1), ev(300, 2, 'flushed')], 99999, yes)
+check((w['net_guaranteed_sent'], w['net_guaranteed_undelivered'], w['net_flushed']) == (1, 0, 1),
+      f"flushed with its ghost (the sender left): not undelivered: {w}")
+w = net_metrics([sn(100, 2)], [ev(50, 2, 'flushed')], 99999, yes)
+check(w['net_guaranteed_undelivered'] == 1, f"an earlier flush of the same seq excuses nothing: {w}")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

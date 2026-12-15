@@ -1,6 +1,6 @@
 # The release DLL is built by tools/build.sh (llvm-mingw in a container); this rule is the same command
 # for a host that has i686-w64-mingw32-clang on PATH. `make test` runs the interpolation, damage-filter,
-# hook-selection, send-rule and sender-class tests with host gcc.
+# hook-selection, send-rule, sender-class and netsim-schedule tests with host gcc.
 CC      = i686-w64-mingw32-clang
 CFLAGS  = -O2 -mstackrealign -Wall -Wextra -Wno-unused-parameter -Isrc -Ithird_party/minhook/include
 MH      = third_party/minhook/src/hook.c third_party/minhook/src/buffer.c third_party/minhook/src/trampoline.c \
@@ -9,7 +9,7 @@ SRC     = src/main.c src/proxy.c src/interp.c src/qa.c src/fix_send.c src/fix_re
           src/fix_players.c src/fix_damage.c
 
 build/dinput.dll: $(SRC) $(MH) src/common.h src/engine.h src/fixes.h src/interp.h src/damage.h src/send_rule.h \
-                src/sender_class.h src/dinput.def
+                src/sender_class.h src/netsim.h src/dinput.def
 	mkdir -p build
 	$(CC) $(CFLAGS) -shared -o $@ $(SRC) $(MH) src/dinput.def -s -static -Wl,--no-insert-timestamp
 
@@ -33,11 +33,16 @@ build/test_send: tests/test_send.c src/send_rule.h
 	mkdir -p build
 	gcc -O1 -Wall -Wextra -Isrc -o $@ tests/test_send.c -lm
 
-test: build/test_interp build/test_damage build/test_fixes build/test_send build/test_class
+build/test_netsim: tests/test_netsim.c src/netsim.h
+	mkdir -p build
+	gcc -O1 -Wall -Wextra -Isrc -fsanitize=address -o $@ tests/test_netsim.c
+
+test: build/test_interp build/test_damage build/test_fixes build/test_send build/test_class build/test_netsim
 	./build/test_interp
 	./build/test_damage
 	./build/test_fixes
 	./build/test_send
 	./build/test_class
+	./build/test_netsim
 
 .PHONY: test

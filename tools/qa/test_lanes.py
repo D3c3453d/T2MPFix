@@ -183,8 +183,8 @@ class Lanes(unittest.TestCase):
            '[ 1.5] hook damage_filter  0x44bce0: MH_OK, trampoline 03310fe0 protect 0x40\n[ 1.6] damage_fix: on\n'
            '[ 1.7] active: send_fix recv_fix steer_fix damage_fix\n'
            '[ 1.8] hook ghost_frame    0x5516e0: MH_OK, trampoline 03310fc0 protect 0x40\n'
-           '[ 1.9] hook recv_heartbeat 0x5539d0: MH_OK, trampoline 03310f40 protect 0x40\n'
-           '[ 2.0] netsim: delay 150 ms, jitter +-75 ms, loss 10%, seed 7\n'
+           + ''.join(f'[ 1.9] hook {h:14s} 0x5526f0: MH_OK, trampoline 03310f40 protect 0x40\n' for h in lanes.NET_HOOKS) +
+           '[ 2.0] netsim: delay 150 ms, jitter +-75 ms, loss 10%, seed 7, in order\n'
            '[ 2.1] qa: game window 001305ee subclassed\n')
     NET_INI = {'send_fix': '1', 'recv_fix': '1', 'steer_fix': '1', 'max_players': '0', 'damage_fix': '1',
                'net_delay_ms': '150', 'net_jitter_ms': '75', 'net_loss_pct': '10', 'net_seed': '7'}
@@ -212,7 +212,7 @@ class Lanes(unittest.TestCase):
         return root
 
     def _env(self, **kv):
-        keys = ('NETSIM', 'STEER', 'MAXP', 'DAMAGE', 'FM', 'KEEP')
+        keys = ('NETSIM', 'NET_REORDER', 'STEER', 'MAXP', 'DAMAGE', 'FM', 'KEEP')
         old = {k: os.environ.get(k) for k in keys}
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
                                  for k, v in old.items()])
@@ -270,7 +270,8 @@ class Lanes(unittest.TestCase):
         mutants = {
             'no netsim line': log.replace('[ 2.0] netsim:', '[ 2.0] other:'),
             'other netsim values': log.replace('seed 7', 'seed 1'),
-            'recv_heartbeat hook failed': log.replace('0x5539d0: MH_OK', '0x5539d0: MH_ERROR_ALREADY_CREATED'),
+            'reordered, not asked for': log.replace('in order', 'REORDERED (stress)'),
+            'a netsim line of a DLL before item 9a': log.replace(', in order', ''),
             'fewer fixes active': log.replace('active: send_fix recv_fix', 'active: send_fix'),
             'stock game': re.sub(r'active:.*', 'active: none (stock game)', log),
             'signature mismatch': log + '[ 3.0] hook send 0x554d40: signature mismatch, not hooked\n',
@@ -281,6 +282,12 @@ class Lanes(unittest.TestCase):
         }
         for name, m in mutants.items():
             self.assertTrue(lanes.log_problems(m, ini), name)
+        for h in lanes.NET_HOOKS:
+            self.assertTrue(lanes.log_problems(re.sub(rf'.*hook {h} .*\n', '', log), ini), f'no {h} hook')
+            self.assertTrue(lanes.log_problems(re.sub(rf'(hook {h} +0x5526f0): MH_OK', r'\1: MH_ERROR_NOT_CREATED', log), ini))
+        stress = dict(ini, net_reorder='1')
+        self.assertTrue(lanes.log_problems(log, stress))                      # asked for, but in order
+        self.assertEqual(lanes.log_problems(log.replace('in order', 'REORDERED (stress)'), stress), [])
         no_net = {k: v for k, v in ini.items() if not k.startswith('net_')}
         self.assertTrue(lanes.log_problems(log, no_net))                      # netsim the ini didn't ask for
         stock = {'send_fix': '0', 'recv_fix': '0', 'steer_fix': '0', 'max_players': '0', 'damage_fix': '1'}
@@ -353,9 +360,47 @@ class Lanes(unittest.TestCase):
     def test_parse_netsim_edges(self):
         self.assertEqual(lanes.parse_netsim('1,2,100'), (1, 2, 100, 1))
         self.assertEqual(lanes.parse_netsim('0,0,5'), (0, 0, 5, 1))
-        for bad in ('60, 30, 2', ' 60,30,2', '60001,0,0', '0,60001,0', '1,2,3,2147483648'):
+        for bad in ('60, 30, 2', ' 60,30,2', '60001,0,0', '0,60001,0', '1,2,3,2147483648', f'1,2,3,{lanes.SEED_MAX + 1}'):
             with self.assertRaises(ValueError, msg=bad):
                 lanes.parse_netsim(bad)
+
+    def test_reorder_and_lane_seeds(self):
+        self.assertEqual(lanes.parse_netsim('60,30,2', '1'), (60, 30, 2, 1))
+        for ok in (None, '', '0'):
+            self.assertIsNone(lanes.parse_netsim('', ok))
+        for net, bad in (('60,30,2', '2'), ('60,30,2', 'yes'), ('', '1'), (None, '1'), ('0,0,0', '1')):
+            with self.assertRaises(ValueError, msg=(net, bad)):
+                lanes.parse_netsim(net, bad)
+        def ini(lane, **env):
+            return lanes.expected_ini('fixed', f'{lane}:idle', env)[2]
+        self.assertIn('net_seed=7\n', ini('host', NETSIM='60,30,2,7'))
+        self.assertIn('net_seed=1007\n', ini('client1', NETSIM='60,30,2,7'))
+        self.assertIn('net_seed=8001\n', ini('client8', NETSIM='60,30,2'))
+        self.assertLess(lanes.lane_seed(lanes.SEED_MAX, 'client99'), 2 ** 31)
+        self.assertNotIn('net_reorder', ini('host', NETSIM='60,30,2') + ini('host', NETSIM='60,30,2', NET_REORDER='0'))
+        self.assertIn('net_loss_pct=2\nnet_seed=1\nnet_reorder=1\n', ini('host', NETSIM='60,30,2', NET_REORDER='1'))
+        with self.assertRaises(ValueError):
+            ini('host', NET_REORDER='1')
+        write(f'{self.lane}/T2MPFix.ini', ini('host', NETSIM='60,30,2', NET_REORDER='1'))
+        self.assertTrue(lanes.lane_info('host')['net_reorder'])
+        write(f'{self.lane}/T2MPFix.ini', ini('host', NETSIM='60,30,2'))
+        self.assertIs(lanes.lane_info('host')['net_reorder'], False)
+
+    def test_seed_and_reorder_edges(self):
+        self.assertEqual(lanes.parse_netsim(f'1,2,3,{lanes.SEED_MAX}')[3], lanes.SEED_MAX)
+        self.assertEqual(lanes.parse_netsim('1,2,3,2000000000')[3], 2000000000)
+        self.assertEqual([lanes.lane_seed(7, l) for l in ('host', 'client10', 'client100')], [7, 10007, 7])
+        write(f'{self.lane}/T2MPFix.ini', '[qa]\nnet_reorder=1\n')
+        self.assertIs(lanes.lane_info('host')['net_reorder'], False)
+        net = 'net_delay_ms=1\nnet_jitter_ms=2\nnet_loss_pct=3\nnet_seed=4\n'
+        write(f'{self.lane}/T2MPFix.ini', net + 'net_reorder=0\n')
+        self.assertIs(lanes.lane_info('host')['net_reorder'], False)
+
+    def test_netsim_contract_with_the_dll(self):
+        main = open(os.path.join(SRC, 'main.c')).read()
+        self.assertEqual(tuple(re.findall(r'^\s+NET_HOOK\(\w+, \w+, (\w+)\)', main, re.M)), lanes.NET_HOOKS)
+        self.assertIn('"netsim: delay %d ms, jitter +-%d ms, loss %d%%, seed %d, %s"', main)
+        self.assertIn('cfg.net.reorder ? "REORDERED (stress)" : "in order"', main)
 
     def test_expected_ini(self):
         _, _, text = lanes.expected_ini('fixed', 'host:idle', {})
@@ -382,7 +427,7 @@ class Lanes(unittest.TestCase):
             'same count, other fixes': log.replace('active: send_fix recv_fix', 'active: send_fix max_players'),
             'a hook not MH_OK': log.replace('0x5516e0: MH_OK', '0x5516e0: MH_ERROR_NOT_EXECUTABLE'),
             'MH_Initialize failed': log + '[ 3.0] MH_Initialize failed\n',
-            'two netsim lines': log + '[ 3.0] netsim: delay 150 ms, jitter +-75 ms, loss 10%, seed 7\n',
+            'two netsim lines': log + '[ 3.0] netsim: delay 150 ms, jitter +-75 ms, loss 10%, seed 7, in order\n',
         }
         for name, m in mutants.items():
             self.assertTrue(lanes.log_problems(m, ini), name)

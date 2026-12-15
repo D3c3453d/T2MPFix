@@ -20,7 +20,18 @@ extern uintptr_t g_base;
 #define A_SEND               0x554d40  /* void (LocalGhost*, Heartbeat*) */
 #define A_REMOTE_PREDICT     0x553bd0  /* void (RemoteGhost*, float dt_s): dead-reckon pred from info */
 #define A_REMOTE_STEER       0x553dc0  /* void (RemoteGhost*, float dt_s): move avatar toward pred */
-#define A_RECV_HEARTBEAT     0x5539d0  /* void (int obj, int seq, int relobj, Heartbeat*, short*) */
+/* The handlers of the seven heartbeat messages (descriptor table 0x889f48..), each ending in the receiver 0x5539d0:
+ * void (int obj, int seq, msg*), except the first: void (int obj, int seq, int relobj, Heartbeat*, short*). msg* points
+ * into the one receive buffer 0xac99d8. The four SIG_HB_FILL ones fill what their message lacks from the ghost. */
+#define A_HB_FULL            0x552620  /* GhostFullHB, guaranteed: the only one with a relobj */
+#define A_HB_NORM            0x552630  /* GhostNormHB (guaranteed, flag bit 0 set) and GhostHBTerse (not) */
+#define A_HB_MINI            0x552650  /* GhostMiniHB */
+#define A_HB_OBJ             0x5526f0  /* GhostObjHB */
+#define A_HB_ROT             0x552780  /* GhostRotHB: facing only */
+#define A_HB_AI              0x552800  /* GhostAIHB */
+#define A_REMOTE_REMOVE      0x551990  /* void (int obj): delete a remote ghost; 0x551a00 (reset) calls it for each */
+#define A_GHOST_OWNER        0x551cc0  /* void (int obj, int hosted_here): the object got a new owner; a remote ghost that
+                                          stays remote is kept and its sequence numbers (RG+0x60, +0x62) restart at 0 */
 #define A_PHYS_GET_MODEL     0x516c90  /* cPhysModel* __stdcall (int obj) */
 #define A_COMMAND_EXECUTE    0x41a940  /* char* (EAX = char* cmd): engine command line */
 #define A_OBJ_POS_UPDATE     0x559c30  /* void (ECX = float pos[3], EDX = obj, [stack] = short facing[3]) */
@@ -46,7 +57,11 @@ extern uintptr_t g_base;
 #define A_POSITION_TABLE     0xab9e60  /* -> {.., +0x18 Position*[obj], +0x20 count}; Position: vec +0, facing +0x10 */
 
 /* Signatures: first bytes at each hooked function, checked before hooking. */
-#define SIG_RECV_HEARTBEAT   "\x8b\x44\x24\x04\x83\xec\x18\x53\x8b\x5c\x24\x24\x56\x57\x50"
+#define SIG_HB_FULL          "\x0f\xb7\x44\x24\x08\x89\x44\x24\x08\xe9\xa2\x13\x00\x00"
+#define SIG_HB_NORM          "\x8b\x44\x24\x0c\x0f\xb7\x4c\x24\x08\x8b\x54\x24\x04\x6a\x00\x50\x6a\x00\x51\x52\xe8\x87\x13\x00\x00"
+#define SIG_HB_FILL          "\x83\xec\x34\x53\x8b\x5c\x24\x3c\x56\x57\x53\x8d\x74\x24\x10"   /* the other four start alike */
+#define SIG_GHOST_OWNER      "\x83\xec\x14\x53\x8b\x5c\x24\x1c\x55\x8b\x6c\x24\x24"
+#define SIG_REMOTE_REMOVE    "\x83\xec\x10\x55\x8b\x6c\x24\x18\x56\x57\x55\x8d\x74\x24\x10"
 #define SIG_GHOST_FRAME      "\x55\x8b\xec\x83\xe4\xf8\x83\xec\x14\x56\x33\xf6"
 #define SIG_SEND_DECIDE      "\x55\x8b\xec\x83\xe4\xf8\x83\xec\x2c\x53\x8b\x5d\x0c"
 #define SIG_SEND             "\x83\xec\x0c\x53\x8b\x5c\x24\x14\x66\xff\x43\x64"
