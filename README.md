@@ -191,7 +191,7 @@ check it and publish it.
 - `make -C mod test`: unit tests for the interpolation, the damage rule, the hook selection (and what a DLL detach
   means for the hooks), `send_fix`'s
   decision with the lift speed, `recv_fix`'s sender classification on simulated streams (frame rates, loss,
-  jitter, lifts, stock senders, sequence wrap and restarts), and the schedule of the QA network simulator (host gcc).
+  jitter, lifts, stock senders, sequence wrap and restarts), the schedule of the QA network simulator, and a hook that fails to enable (host gcc).
 - `python3 -I tools/qa/test_analyze.py`: self-test of the analyzer (path deviation, freeze, sink/float offset, lag,
   rest error, mark windows, heartbeat matching and ghost choice, on lifts the lift desync between the machines
   and the avatar's error in the lift's frame, and the avatar's heading error and heartbeat-mode mismatch: crouch,

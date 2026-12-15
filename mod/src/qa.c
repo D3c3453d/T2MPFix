@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "MinHook.h"
+#include "hook_enable.h"
 #include "engine.h"
 #include "common.h"
 
@@ -155,8 +156,9 @@ void qa_init(const char *dir, int enabled, int need_tick)
     snprintf(cmd_path, sizeof cmd_path, "%sqa_cmd.txt", dir);
     snprintf(status_path, sizeof status_path, "%sqa_status.txt", dir);
     DeleteFileA(cmd_path);
-    MH_STATUS s = MH_CreateHookApi(L"user32", "PeekMessageA", hk_peek, (void **)&o_peek);
-    if (s == MH_OK) s = MH_EnableHook(MH_ALL_HOOKS);
+    void *target = NULL;                /* only this one: MH_ALL_HOOKS would turn on any hook whose own enable failed */
+    MH_STATUS s = MH_CreateHookApiEx(L"user32", "PeekMessageA", hk_peek, (void **)&o_peek, &target);
+    s = hook_enable(s, target, (void **)&o_peek);
     if (s == MH_OK) g_hooked++;
     logf_("tick hook: %s%s%s", MH_StatusToString(s), need_tick ? ", fix ticks" : "", qa_on ? ", QA channel on" : "");
 }

@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "MinHook.h"
+#include "hook_enable.h"
 #include "engine.h"
 #include "fixes.h"
 #include "common.h"
@@ -553,8 +554,7 @@ const char *sig_mismatch(uintptr_t va)
 
 int hook(uintptr_t va, void *det, void **orig, const char *name)
 {
-    MH_STATUS s = MH_CreateHook(VA(va), det, orig);
-    if (s == MH_OK) s = MH_EnableHook(VA(va));
+    MH_STATUS s = hook_enable(MH_CreateHook(VA(va), det, orig), VA(va), orig);
     MEMORY_BASIC_INFORMATION mbi = { 0 };
     if (*orig) VirtualQuery(*orig, &mbi, sizeof mbi);
     logf_("hook %-14s %#x: %s, trampoline %p protect %#lx", name, (unsigned)va, MH_StatusToString(s), *orig,
