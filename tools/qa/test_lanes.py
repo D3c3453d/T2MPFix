@@ -2,7 +2,7 @@
 
 T2_TEST_DIR points at a temporary folder that plays the lanes; nothing outside it is touched except
 results/lanes/, which keep_evidence writes to (the test redirects RESULTS too)."""
-import json, os, re, shutil, sys, tempfile, unittest
+import glob, json, os, re, shutil, sys, tempfile, unittest
 
 TMP = tempfile.mkdtemp()
 os.environ['T2_TEST_DIR'] = TMP
@@ -174,6 +174,342 @@ class Lanes(unittest.TestCase):
         kept2 = lanes.keep_evidence('host')
         self.assertNotEqual(kept, kept2)
         self.assertEqual(open(os.path.join(kept, 'T2MPFix.log')).read(), 'T2MPFix 0.3\n')
+
+
+    # ---- item 2b: verify what ran ----
+    LOG = ('[ 1.0] T2MPFix 0.3 on Thief2MP 1.29, base 00400000; telemetry=1 qa=1 hooks=31\n'
+           '[ 1.1] send_fix: on\n[ 1.2] recv_fix: on\n[ 1.3] steer_fix: on\n'
+           '[ 1.4] max_players: off in T2MPFix.ini (stock cap)\n'
+           '[ 1.5] hook damage_filter  0x44bce0: MH_OK, trampoline 03310fe0 protect 0x40\n[ 1.6] damage_fix: on\n'
+           '[ 1.7] active: send_fix recv_fix steer_fix damage_fix\n'
+           '[ 1.8] hook ghost_frame    0x5516e0: MH_OK, trampoline 03310fc0 protect 0x40\n'
+           '[ 1.9] hook recv_heartbeat 0x5539d0: MH_OK, trampoline 03310f40 protect 0x40\n'
+           '[ 2.0] netsim: delay 150 ms, jitter +-75 ms, loss 10%, seed 7\n'
+           '[ 2.1] qa: game window 001305ee subclassed\n')
+    NET_INI = {'send_fix': '1', 'recv_fix': '1', 'steer_fix': '1', 'max_players': '0', 'damage_fix': '1',
+               'net_delay_ms': '150', 'net_jitter_ms': '75', 'net_loss_pct': '10', 'net_seed': '7'}
+
+    def test_parse_netsim(self):
+        self.assertIsNone(lanes.parse_netsim(''))
+        self.assertIsNone(lanes.parse_netsim(None))
+        self.assertEqual(lanes.parse_netsim('60,30,2'), (60, 30, 2, 1))
+        self.assertEqual(lanes.parse_netsim('150,75,10,7'), (150, 75, 10, 7))
+        for bad in ('150', '150,75', '1,2,3,4,5', '150,75,x', '150,-75,10', '1.5,2,3', '1,2,101', '1,,3'):
+            with self.assertRaises(ValueError, msg=bad):
+                lanes.parse_netsim(bad)
+
+    def _fake_root(self):
+        """lanes.ROOT -> a temporary repo with a build DLL, the idle bot and the ps1 helpers; returns it."""
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        write(f'{root}/mod/build/dinput.dll', 'the build')
+        write(f'{root}/tools/qa/bots/idle.txt', '0 mark idle\n')
+        write(f'{root}/tools/qa/bots/walker.txt', '0 bind forward 2\n')
+        for tool in ('place.ps1', 'shot.ps1', 'input.ps1', 'unfocus.ps1'):
+            write(f'{root}/tools/win/{tool}', '#')
+        self.addCleanup(setattr, lanes, 'ROOT', lanes.ROOT)
+        lanes.ROOT = root
+        return root
+
+    def _env(self, **kv):
+        keys = ('NETSIM', 'STEER', 'MAXP', 'DAMAGE', 'FM', 'KEEP')
+        old = {k: os.environ.get(k) for k in keys}
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+                                 for k, v in old.items()])
+        for k in keys:
+            os.environ.pop(k, None)
+        os.environ.update(kv)
+
+    def test_setup_bad_netsim_touches_no_lane(self):
+        """1 or 2 NETSIM fields used to raise after the first lane's ini header (that lane without netsim, the
+        others not set up at all). Now nothing is touched."""
+        self._fake_root()
+        self._env(NETSIM='150,75', KEEP='0')
+        os.makedirs(f'{TMP}/client1', exist_ok=True)
+        before = open(f'{self.lane}/T2MPFix.ini').read()
+        write(f'{self.lane}/T2MPFix.log', 'old run\n')
+        with self.assertRaises(ValueError):
+            lanes.setup('fixed', 'host:idle', 'client1:idle')
+        self.assertEqual(open(f'{self.lane}/T2MPFix.ini').read(), before)
+        self.assertEqual(open(f'{self.lane}/dinput.dll').read(), 'dll bytes')
+        self.assertTrue(os.path.exists(f'{self.lane}/T2MPFix.log'))
+        for args in (('nosuchmode', 'host:idle'), ('fixed', 'host:nosuchbot'), ('fixed', 'host'),
+                     ('fixed', 'nosuchlane:idle')):
+            self._env(KEEP='0')
+            with self.assertRaises((KeyError, ValueError), msg=args):
+                lanes.setup(*args)
+            self.assertEqual(open(f'{self.lane}/T2MPFix.ini').read(), before, args)
+
+    def _ran_lane(self, mode='fixed', log=None, **env):
+        """The host lane as setup leaves it plus a log; returns check_ran's result."""
+        self._fake_root()
+        self._env(KEEP='0', **env)
+        lanes.setup(mode, 'host:idle')
+        write(f'{self.lane}/T2MPFix.log', self.LOG if log is None else log)
+        return lanes.check_ran(mode, 'host:idle')
+
+    def test_check_ran(self):
+        self.assertTrue(self._ran_lane(NETSIM='150,75,10,7'))
+        self.assertEqual(lanes.lane_info('host')['netsim'], (150, 75, 10, 7))
+        # the wrong DLL in the lane (a copy that failed at setup leaves the old one)
+        write(f'{self.lane}/dinput.dll', 'an old build')
+        self.assertFalse(lanes.check_ran('fixed', 'host:idle'))
+        # an ini that isn't what these arguments ask for (another mode, no netsim)
+        self.assertTrue(self._ran_lane(NETSIM='150,75,10,7'))
+        self._env(KEEP='0')
+        self.assertFalse(lanes.check_ran('fixed', 'host:idle'))
+        self._env(KEEP='0', NETSIM='150,75,10,7')
+        self.assertFalse(lanes.check_ran('stock', 'host:idle'))
+        # no log
+        os.remove(f'{self.lane}/T2MPFix.log')
+        self.assertFalse(lanes.check_ran('fixed', 'host:idle'))
+
+    def test_log_problems(self):
+        ini, log = dict(self.NET_INI), self.LOG
+        self.assertEqual(lanes.log_problems(log, ini), [])
+        mutants = {
+            'no netsim line': log.replace('[ 2.0] netsim:', '[ 2.0] other:'),
+            'other netsim values': log.replace('seed 7', 'seed 1'),
+            'recv_heartbeat hook failed': log.replace('0x5539d0: MH_OK', '0x5539d0: MH_ERROR_ALREADY_CREATED'),
+            'fewer fixes active': log.replace('active: send_fix recv_fix', 'active: send_fix'),
+            'stock game': re.sub(r'active:.*', 'active: none (stock game)', log),
+            'signature mismatch': log + '[ 3.0] hook send 0x554d40: signature mismatch, not hooked\n',
+            'hook failed': log + '[ 3.0] recv_fix: hook failed, off\n',
+            'bot missing': log + '[ 3.0] bot: cannot open bot_host.txt\n',
+            'no subclass': log.replace('subclassed', 'not yet'),
+            'two active lines': log + '[ 3.0] active: send_fix\n',
+        }
+        for name, m in mutants.items():
+            self.assertTrue(lanes.log_problems(m, ini), name)
+        no_net = {k: v for k, v in ini.items() if not k.startswith('net_')}
+        self.assertTrue(lanes.log_problems(log, no_net))                      # netsim the ini didn't ask for
+        stock = {'send_fix': '0', 'recv_fix': '0', 'steer_fix': '0', 'max_players': '0', 'damage_fix': '1'}
+        self.assertEqual(lanes.log_problems('[ 1] active: damage_fix\n[ 2] x subclassed\n', stock), [])
+        self.assertEqual(lanes.log_problems('[ 1] active: none (stock game)\n[ 2] x subclassed\n',
+                                            dict(stock, damage_fix='0')), [])
+        self.assertEqual(lanes.log_problems('[ 1] active: max_players damage_fix\n[ 2] subclassed\n',
+                                            dict(stock, max_players='8')), [])
+
+    def test_quit_games_netsim_must_have_delayed(self):
+        write(f'{self.lane}/T2MPFix.ini', '[T2MPFix]\nsend_fix=1\n[qa]\nenable=1\nnet_delay_ms=60\nnet_jitter_ms=30\n'
+                                         'net_loss_pct=2\nnet_seed=1\n')
+        self._fake_quit({'host'}, '[ 1.0] exit: frames 9, netsim delayed 0 dropped 0; process exit (8 hooks, pinned)\n')
+        self.assertFalse(lanes.quit_games('host'))
+        self._fake_quit({'host'}, '[ 1.0] exit: frames 9, netsim delayed 481 dropped 5; process exit (8 hooks, pinned)\n')
+        self.assertTrue(lanes.quit_games('host'))
+        self.assertEqual(lanes.exit_counts('[ 1] exit: frames 9, netsim delayed 481 dropped 5; process exit'), (9, 481, 5))
+        self.assertIsNone(lanes.exit_counts('no exit line'))
+
+    def test_crashes(self):
+        marker = os.path.join(self.results, '.start')
+        write(f'{self.results}/old_run/host_crash.dmp', 'old')
+        write(f'{self.results}/lanes/1_client1/crash.dmp', 'old')
+        write(marker, '')
+        t = os.path.getmtime(marker)
+        for p in ('old_run/host_crash.dmp', 'lanes/1_client1/crash.dmp'):
+            os.utime(os.path.join(self.results, p), (t - 10, t - 10))
+        self.assertTrue(lanes.crashes(marker, self.results))
+        write(f'{self.results}/lanes/2_host_2/crash.dmp', 'a failed first attempt')         # kept by a retry's setup
+        os.utime(f'{self.results}/lanes/2_host_2/crash.dmp', (t + 5, t + 5))
+        self.assertFalse(lanes.crashes(marker, self.results))
+        os.remove(f'{self.results}/lanes/2_host_2/crash.dmp')
+        write(f'{self.results}/new_run/client1_crash.dmp', 'a run copy')
+        os.utime(f'{self.results}/new_run/client1_crash.dmp', (t + 5, t + 5))
+        self.assertFalse(lanes.crashes(marker, self.results))
+
+    def test_check_quits(self):
+        marker = os.path.join(self.results, '.start')
+        write(marker, '')
+        t = os.path.getmtime(marker)
+        good = '[ 1] exit: frames 9, netsim delayed {} dropped 0; process exit (8 hooks, pinned)\n'
+        quit_txt = 'client1: quit after 1.2 s, exit line: process exit\nhost: quit after 0.9 s, exit line: process exit\n'
+
+        def run(name, delayed=5, net=True, quit=quit_txt, state='process exit'):
+            d = f'{self.results}/{name}'
+            ini = {'net_delay_ms': '60', 'net_jitter_ms': '30'} if net else {}
+            write(f'{d}/meta.json', json.dumps({l: {'ini': ini} for l in ('host', 'client1')}))
+            for l in ('host', 'client1'):
+                write(f'{d}/{l}_T2MPFix.log', good.format(delayed).replace('process exit', state))
+            write(f'{d}/quit.txt', quit)
+            write(f'{d}/summary.json', '{}')
+            for f in os.listdir(d):
+                os.utime(f'{d}/{f}', (t + 5, t + 5))
+            return d
+
+        self.assertFalse(lanes.check_quits(marker, self.results))                 # no run at all
+        a = run('1_fixed_client1_net60-30-2')
+        self.assertTrue(lanes.check_quits(marker, self.results))
+        for bad in (dict(delayed=0), dict(quit=quit_txt.replace('host: quit', 'host: still running')),
+                    dict(quit='client1: not running before the quit\n' + quit_txt.split('\n')[1]), dict(state='UNSAFE: x')):
+            b = run('2_fixed_client1', **bad)
+            self.assertFalse(lanes.check_quits(marker, self.results), bad)
+            shutil.rmtree(b)
+        run('3_fixed_client1', delayed=0, net=False)                              # no netsim: delayed 0 is right
+        run('4_mixed', quit='')                                                   # killed by design, left out
+        self.assertTrue(lanes.check_quits(marker, self.results))
+        os.utime(f'{a}/quit.txt', (t - 5, t - 5)); os.utime(f'{a}/summary.json', (t - 5, t - 5))
+        self.assertTrue(lanes.check_quits(marker, self.results))                  # older runs aren't this one's
+
+    def test_parse_netsim_edges(self):
+        self.assertEqual(lanes.parse_netsim('1,2,100'), (1, 2, 100, 1))
+        self.assertEqual(lanes.parse_netsim('0,0,5'), (0, 0, 5, 1))
+        for bad in ('60, 30, 2', ' 60,30,2', '60001,0,0', '0,60001,0', '1,2,3,2147483648'):
+            with self.assertRaises(ValueError, msg=bad):
+                lanes.parse_netsim(bad)
+
+    def test_expected_ini(self):
+        _, _, text = lanes.expected_ini('fixed', 'host:idle', {})
+        self.assertIn('send_fix=1\nrecv_fix=1\nsteer_fix=1\n', text)
+        self.assertNotIn('net_', text)
+        self.assertIn('steer_fix=0\n', lanes.expected_ini('fixed', 'host:idle', {'STEER': '0'})[2])
+        lane, bot, text = lanes.expected_ini('fixed', 'client1:walker:stock', {})      # the mixed run's mover
+        self.assertEqual((lane, bot), ('client1', 'walker'))
+        self.assertIn('send_fix=0\nrecv_fix=0\nsteer_fix=0\n', text)
+        self.assertIn('bot=bot_client1.txt\n', text)
+        self.assertIn('net_delay_ms=0\nnet_jitter_ms=0\nnet_loss_pct=5\nnet_seed=1\n',
+                      lanes.expected_ini('fixed', 'host:idle', {'NETSIM': '0,0,5'})[2])
+        self.assertIn('max_players=8\ndamage_fix=0\n', lanes.expected_ini('stock', 'host:idle', {'MAXP': '8', 'DAMAGE': '0'})[2])
+        for lb, env in (('host:idle:stock:x', {}), ('host:', {}), ('host:idle', {'STEER': 'abc'}),
+                        ('host:idle', {'MAXP': '65'}), ('host:idle', {'DAMAGE': '2'}), ('host:idle', {'NETSIM': '1,2'})):
+            with self.assertRaises(ValueError, msg=(lb, env)):
+                lanes.expected_ini('fixed', lb, env)
+        with self.assertRaises(KeyError):
+            lanes.expected_ini('fixed', 'host:idle:nosuchmode', {})
+
+    def test_log_problems_more(self):
+        ini, log = dict(self.NET_INI), self.LOG
+        mutants = {
+            'same count, other fixes': log.replace('active: send_fix recv_fix', 'active: send_fix max_players'),
+            'a hook not MH_OK': log.replace('0x5516e0: MH_OK', '0x5516e0: MH_ERROR_NOT_EXECUTABLE'),
+            'MH_Initialize failed': log + '[ 3.0] MH_Initialize failed\n',
+            'two netsim lines': log + '[ 3.0] netsim: delay 150 ms, jitter +-75 ms, loss 10%, seed 7\n',
+        }
+        for name, m in mutants.items():
+            self.assertTrue(lanes.log_problems(m, ini), name)
+        loss_only = dict(ini, net_delay_ms='0', net_jitter_ms='0')            # loss alone is netsim too
+        self.assertTrue(lanes.log_problems(log, loss_only))                     # the line says delay 150: wrong
+        self.assertTrue(lanes.log_problems(re.sub(r'.*netsim:.*\n', '', log), loss_only))
+        self.assertEqual(lanes.log_problems(log.replace('delay 150 ms, jitter +-75', 'delay 0 ms, jitter +-0'), loss_only), [])
+
+    def test_check_ran_two_lanes(self):
+        """Every lane counts, and a log that shows the wrong thing fails the lane even when ini and DLL are right."""
+        self._fake_root()
+        self._env(KEEP='0')
+        c1 = os.path.join(TMP, 'client1')
+        shutil.rmtree(c1, ignore_errors=True)
+        write(f'{c1}/cam_mod.ini', ';comment\r\n')
+        lanes.setup('fixed', 'host:idle', 'client1:walker:stock')
+        good_host = '[ 1] active: send_fix recv_fix steer_fix damage_fix\n[ 2] x subclassed\n'
+        good_c1 = '[ 1] active: damage_fix\n[ 2] x subclassed\n'
+        write(f'{self.lane}/T2MPFix.log', good_host)
+        write(f'{c1}/T2MPFix.log', good_c1)
+        self.assertTrue(lanes.check_ran('fixed', 'host:idle', 'client1:walker:stock'))
+        write(f'{self.lane}/T2MPFix.log', good_c1)                              # host log shows the stock game
+        self.assertFalse(lanes.check_ran('fixed', 'host:idle', 'client1:walker:stock'))
+        write(f'{self.lane}/T2MPFix.log', good_host)
+        write(f'{c1}/T2MPFix.log', good_host)                                   # the stock mover runs the fixes
+        self.assertFalse(lanes.check_ran('fixed', 'host:idle', 'client1:walker:stock'))
+
+    def test_netsim_problems(self):
+        net = {'net_delay_ms': '60', 'net_jitter_ms': '30', 'net_loss_pct': '2'}
+        self.assertEqual(lanes.netsim_problems({'host': ({}, (9, 0, 0)), 'client1': ({}, None)}), [])     # no netsim
+        # the idle peer's lane saw only spawn heartbeats and lost them all: fine while the observer delayed some
+        self.assertEqual(lanes.netsim_problems({'host': (net, (9, 400, 9)), 'client1': (net, (9, 0, 3))}), [])
+        self.assertTrue(lanes.netsim_problems({'host': (net, (9, 400, 9)), 'client1': (net, (9, 0, 0))}))  # none handled
+        self.assertTrue(lanes.netsim_problems({'host': (net, (9, 400, 9)), 'client1': (net, None)}))       # no exit line
+        self.assertTrue(lanes.netsim_problems({'host': (net, (9, 0, 2)), 'client1': (net, (9, 0, 3))}))     # nothing delayed
+        jitter = {'net_delay_ms': '0', 'net_jitter_ms': '30', 'net_loss_pct': '0'}
+        self.assertTrue(lanes.netsim_problems({'host': (jitter, (9, 0, 1))}))
+        delay = {'net_delay_ms': '60', 'net_jitter_ms': '0', 'net_loss_pct': '0'}
+        self.assertTrue(lanes.netsim_problems({'host': (delay, (9, 0, 1))}))
+        loss = {'net_delay_ms': '0', 'net_jitter_ms': '0', 'net_loss_pct': '5'}
+        self.assertEqual(lanes.netsim_problems({'host': (loss, (9, 0, 1))}), [])  # loss alone delays nothing
+
+    def test_quit_games_netsim_handled_by_some_lane(self):
+        self._fake_root()
+        write(f'{self.lane}/T2MPFix.ini', '[qa]\nnet_delay_ms=60\nnet_jitter_ms=0\nnet_loss_pct=0\n')
+        self._fake_quit({'host'}, '[ 1.0] exit: frames 9, netsim delayed 0 dropped 2; process exit (8 hooks, pinned)\n')
+        self.assertFalse(lanes.quit_games('host'))                              # delay asked, nothing delayed
+
+    def test_marker_mtime_is_not_newer(self):
+        marker = os.path.join(self.results, '.start')
+        write(marker, '')
+        t = os.path.getmtime(marker)
+        write(f'{self.results}/lanes/1_host/crash.dmp', 'same second')
+        os.utime(f'{self.results}/lanes/1_host/crash.dmp', (t, t))
+        self.assertTrue(lanes.crashes(marker, self.results))
+        d = f'{self.results}/2_fixed_client1'
+        write(f'{d}/quit.txt', 'host: quit after 1 s\nclient1: quit after 1 s\n')
+        os.utime(f'{d}/quit.txt', (t, t))
+        self.assertFalse(lanes.check_quits(marker, self.results))               # no run newer than the marker
+        os.utime(f'{d}/quit.txt', (t + 5, t + 5))                               # a run with quit.txt but no summary counts
+        self.assertFalse(lanes.check_quits(marker, self.results))               # ... and fails: it has no logs
+
+    def test_keep0_still_keeps_a_crash(self):
+        self._fake_root()
+        self._env(KEEP='0')
+        write(f'{self.lane}/crash.dmp', 'try 1 crashed')
+        write(f'{self.lane}/T2MPFix.log', 'try 1\n')
+        lanes.setup('fixed', 'host:idle')
+        kept = glob.glob(os.path.join(self.results, 'lanes', '*_host', 'crash.dmp'))
+        self.assertEqual(len(kept), 1)
+
+    def test_launch_more(self):
+        self.addCleanup(setattr, lanes, 'check_unlocked', lanes.check_unlocked)
+        self.addCleanup(setattr, lanes.subprocess, 'Popen', lanes.subprocess.Popen)
+        self.addCleanup(setattr, lanes.time, 'sleep', lanes.time.sleep)
+        started = []
+        lanes.check_unlocked = lambda: None
+        lanes.subprocess.Popen = lambda *a, **k: started.append(a)
+        lanes.time.sleep = lambda s: None
+        write(f'{TMP}/client1/T2MPFix.log', 'from the last run\n')
+        for fn in ('T2MPFix.log',):
+            if os.path.exists(f'{self.lane}/{fn}'):
+                os.remove(f'{self.lane}/{fn}')
+        self.assertFalse(lanes.launch('host', 'client1'))                       # the second lane's old log counts
+        self.assertEqual(started, [])
+        os.remove(f'{TMP}/client1/T2MPFix.log')
+        self.assertFalse(lanes.launch('host'))                                  # no log ever: QA channel not ready
+        self.assertEqual(len(started), 1)
+
+    def test_cli_exit_codes(self):
+        import subprocess
+        here = os.path.dirname(os.path.abspath(__file__))
+        env = dict(os.environ, T2_TEST_DIR=TMP)
+
+        def cli(*args):
+            return subprocess.run([sys.executable, '-I', os.path.join(here, 'lanes.py'), *args], env=env,
+                                  capture_output=True, text=True)
+        self.assertEqual(cli('parse_netsim', '150,75,10').returncode, 0)
+        r = cli('parse_netsim', '150,75')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('FAIL parse_netsim', r.stderr)
+        self.assertNotIn('Traceback', r.stderr)
+        marker = os.path.join(self.results, '.m')
+        write(marker, '')
+        self.assertEqual(cli('check_quits', marker).returncode, 1)              # False -> exit 1 (no run in results/)
+
+    def test_launch_refuses_an_old_log(self):
+        self.addCleanup(setattr, lanes, 'check_unlocked', lanes.check_unlocked)
+        self.addCleanup(setattr, lanes.subprocess, 'Popen', lanes.subprocess.Popen)
+        started = []
+        lanes.check_unlocked = lambda: None
+        lanes.subprocess.Popen = lambda *a, **k: started.append(a)
+        write(f'{self.lane}/T2MPFix.log', 'from the last run\n')
+        self.assertFalse(lanes.launch('host'))
+        self.assertEqual(started, [])
+
+    def test_kill_reports_a_survivor(self):
+        for name in ('lane_pids',):
+            self.addCleanup(setattr, lanes, name, getattr(lanes, name))
+        self.addCleanup(setattr, lanes.subprocess, 'run', lanes.subprocess.run)
+        self.addCleanup(setattr, lanes.time, 'sleep', lanes.time.sleep)
+        lanes.time.sleep = lambda s: None
+        lanes.subprocess.run = lambda *a, **k: None
+        lanes.lane_pids = lambda: [4321]
+        self.assertFalse(lanes.kill())
+        lanes.lane_pids = lambda: []
+        self.assertTrue(lanes.kill())
 
 
 if __name__ == '__main__':

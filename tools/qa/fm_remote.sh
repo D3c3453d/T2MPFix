@@ -2,14 +2,19 @@
 # A remote player's avatar on the test FM, per zone target: host = mover (testmap.py --marks on the host lane, the
 # zones' own steps), client1 = observer; one game run per mode (E2 and the teleport work once per run).
 #   fm_remote.sh <mode>...          modes as lanes.py setup (stock fixed send_only recv_only steer_only), each once
-# Env: ZONES (testmap.py --zones, default D,SF,LR,W,E,PT), T2_WORKSPACE (default two levels above the repo).
+# Env: ZONES (testmap.py --zones, default D,SF,LR,W,E,PT), NETSIM (as run_ab.sh: the same net_* in both lanes, in
+# meta.json's and summary.json's "netsim"; the folders get _net<d-j-l[-s]>), T2_WORKSPACE (default two levels above
+# the repo).
 # Before any game run: the modes are known, the FM matches its SHA256SUMS and the spec (gen.py --check, zones.json),
-# the desktop is unlocked. The game runs ignore the caller's FM, FM_DIR, DAMAGE, MAXP, STEER and NETSIM (as
-# testmap.sh), install the built FM and check its hash and the mode in both lanes.
+# the desktop is unlocked. The game runs ignore the caller's FM, FM_DIR, DAMAGE, MAXP and STEER (as testmap.sh),
+# install the built FM and check its hash and the mode in both lanes, and after launch what ran (lanes.py check_ran:
+# ini, DLL hash, the log's active fixes, hooks and netsim). Each run ends with a normal quit (client1, host:
+# quit.txt), so the logs have exit lines (and a net run's "netsim delayed" > 0).
 # Results: tools/qa/results/<stamp>_fm_<mode>/ with {host,client1}_tel.csv, the logs, meta.json, testmap.json (the
 # local judges, each target's mark), testmap.txt, summary.json (analyze.py: host's true path vs client1's avatar,
 # a window per target) and, for all measured modes, results/<stamp>_fm_table.md (fm_table.py).
-# Exit 1 if a setup fails, a session does not start, testmap.py, analyze.py or fm_table.py give no result, a crash
+# Exit 1 if NETSIM is malformed, a setup, launch, check_ran or the quit fails, a session does not start, testmap.py,
+# analyze.py or fm_table.py give no result, a crash
 # dump appears (also one kept by a retry's setup) or the restore fails. Local target FAILs are reported in
 # testmap.txt and the table but are not fatal (the avatar is measured anyway). Both lanes are restored at the end
 # (stock, idle, no FM) and checked.
@@ -24,6 +29,8 @@ sel=${ZONES:-D,SF,LR,W,E,PT}
 stamp=$(date +%Y%m%d_%H%M%S)
 fail=0
 [ $# -gt 0 ] || { echo "usage: fm_remote.sh <mode>..."; exit 1; }
+net=${NETSIM:-}
+python3 -I lanes.py parse_netsim "$net" >/dev/null || exit 1
 python3 -I - "$@" <<'EOF' || exit 1
 import sys; sys.path.insert(0, '.')
 import lanes
@@ -45,8 +52,9 @@ ok=$?; rm -rf "$tmp"
 python3 -I lanes.py check_unlocked || exit 1
 
 clean_env() { env -u FM -u FM_DIR -u DAMAGE -u MAXP -u STEER -u NETSIM "$@"; }
+run_env() { clean_env ${net:+NETSIM=$net} "$@"; }   # a game run: only the caller's NETSIM gets through
 restore() {   # both lanes as before any run: stock, idle, no FM; returns 1 if that did not work
-  python3 -I lanes.py kill >/dev/null
+  python3 -I lanes.py kill >/dev/null || { echo "FAIL restore: kill"; return 1; }
   clean_env python3 -I lanes.py setup stock host:idle client1:idle >/dev/null ||
     { echo "FAIL restore: setup"; return 1; }
   for l in host client1; do
@@ -58,7 +66,7 @@ mkdir -p results
 marker=$(mktemp -p results .fm_remote_start.XXXXXX)   # crash dumps kept by a later setup and newer than this are ours
 trap 'restore; rm -f "$marker"' EXIT
 setup_mode() {   # <mode>: both lanes set up with the built FM; checks the FM hash and the mode in both lanes
-  clean_env FM=t2mpfix_test FM_DIR="$(dirname "$fm")" \
+  run_env FM=t2mpfix_test FM_DIR="$(dirname "$fm")" \
     python3 -I lanes.py setup "$1" host:idle client1:idle >/dev/null || { echo "FAIL $1: lanes.py setup"; return 1; }
   python3 -I - "$fm" "$1" <<'EOF' || { echo "FAIL $1: the lanes don't hold the built FM in this mode"; return 1; }
 import sys; sys.path.insert(0, '.')
@@ -70,14 +78,17 @@ EOF
 }
 dirs=()
 for mode in "$@"; do
-  out=results/${stamp}_fm_${mode}
+  out=results/${stamp}_fm_${mode}${net:+_net${net//,/-}}
   mkdir -p "$out"
   started=0
   for try in 1 2; do    # injected menu clicks are occasionally dropped; relaunch once
-    python3 -I lanes.py kill
-    setup_mode "$mode" || break
+    [ $try = 1 ] || echo "$mode: retry (the session did not start on try 1)"
+    python3 -I lanes.py kill || { echo "FAIL $mode: lanes.py kill"; fail=1; break; }
+    setup_mode "$mode" || { fail=1; break; }
     python3 -I lanes.py meta host client1 "$out/meta.json"
-    python3 -I lanes.py launch host client1 >/dev/null
+    python3 -I lanes.py launch host client1 >/dev/null || { echo "FAIL $mode: lanes.py launch"; fail=1; }
+    run_env python3 -I lanes.py check_ran "$mode" host:idle client1:idle > "$out/ran.txt" ||
+      { echo "FAIL $mode: a lane did not run what was asked: $(grep FAIL "$out/ran.txt" | tr '\n' ' ')"; fail=1; }
     python3 -I lanes.py start_session host client1 >/dev/null
     if python3 -I lanes.py wait_ingame host client1 90; then started=1; break; fi
     python3 -I lanes.py shot host "${stamp}_fm_${mode}_nostart${try}_host" >/dev/null
@@ -89,7 +100,10 @@ for mode in "$@"; do
   tm=$(tail -1 "$out/testmap.txt" | sed -n 's/.*targets pass; //p')
   [ -n "$tm" ] && [ -f "$tm" ] && cp "$tm" "$out/testmap.json" || { echo "FAIL $mode: no testmap result"; fail=1; }
   sleep 2   # the last window gets its rest frames, and the telemetry its last flush
-  python3 -I lanes.py kill
+  # a normal quit, so the logs end with the fixes' exit counters and the DLL's exit line; kill leftovers
+  python3 -I lanes.py quit_games client1 host > "$out/quit.txt" ||
+    { echo "FAIL $mode: normal quit: $(tr '\n' ' ' < "$out/quit.txt")"; fail=1; }
+  python3 -I lanes.py kill || { echo "FAIL $mode: lanes.py kill"; fail=1; }
   for l in host client1; do
     cp "$test/$l/T2MPFix_tel.csv" "$out/${l}_tel.csv" || fail=1
     cp "$test/$l/T2MPFix.log" "$out/${l}_T2MPFix.log" || fail=1
@@ -106,7 +120,7 @@ if [ ${#dirs[@]} -gt 0 ]; then
 fi
 trap - EXIT
 restore || fail=1
-crashes=$(find results/lanes -name crash.dmp -newer "$marker" 2>/dev/null); rm -f "$marker"
-[ -z "$crashes" ] || { echo "FAIL crash dump(s) kept from this script's game runs: $crashes"; fail=1; }
+python3 -I lanes.py crashes "$marker" || { echo "FAIL crash dump(s) from this script's game runs"; fail=1; }
+rm -f "$marker"
 [ $fail = 0 ] && echo "fm_remote.sh: done" || echo "fm_remote.sh: FAIL"
 exit $fail

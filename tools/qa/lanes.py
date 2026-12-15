@@ -12,13 +12,18 @@
   python3 -I lanes.py check_unlocked                                 fail if the Windows session is locked
   python3 -I lanes.py quit_games client1 host                        quit normally (cmd quit_game), report the exit line
   python3 -I lanes.py kill                                           stop the games started from the lanes
-  python3 -I lanes.py meta host client1 [out.json]                   lane, mode, ini, DLL and FM SHA-256 (JSON)
+  python3 -I lanes.py meta host client1 [out.json]                   lane, mode, ini, netsim, DLL and FM SHA-256 (JSON)
+  python3 -I lanes.py check_ran fixed host:idle client1:walker       after launch, with setup's arguments and env: each
+                                                                     lane's ini, DLL hash and log (active fixes, hooks,
+                                                                     netsim) are what was asked
+  python3 -I lanes.py parse_netsim 150,75,10                         exit 1 unless NETSIM is delay,jitter,loss[,seed]
+  python3 -I lanes.py crashes <marker file>                          crash dumps in results/ newer than the marker
 
-setup first moves each lane's evidence of the previous run (T2MPFix.log, T2MPFix_tel.csv, crash.dmp, qa_status.txt)
+Every command exits 1 when it returns False or meets a bad argument. setup first moves each lane's evidence of the previous run (T2MPFix.log, T2MPFix_tel.csv, crash.dmp, qa_status.txt)
 into tools/qa/results/lanes/<time>_<lane>/ with a meta.json (see meta()), so no attempt's evidence is lost; KEEP=0
 deletes it instead, as before.
 """
-import hashlib, json, os, re, shutil, subprocess, sys, time
+import glob, hashlib, json, os, re, shutil, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TEST = os.environ.get('T2_TEST_DIR')   # Windows folder with the lanes, as a WSL path
@@ -158,7 +163,11 @@ def lane_info(lane):
     fm = fm_active(d)
     fm_dir = f'{d}/FMs/{fm}' if fm else None
     fm_hash, fm_extra = fm_sha256(fm_dir) if fm_dir and os.path.isdir(fm_dir) else (None, None)
-    return {'lane': lane, 'mode': mode_of(ini) if ini else None, 'ini': ini,
+    try:
+        net = parse_netsim(','.join(ini[k] for k in ('net_delay_ms', 'net_jitter_ms', 'net_loss_pct', 'net_seed')))
+    except (KeyError, ValueError):
+        net = None
+    return {'lane': lane, 'mode': mode_of(ini) if ini else None, 'ini': ini, 'netsim': net,
             'dll_sha256': sha256(f'{d}/dinput.dll') if os.path.exists(f'{d}/dinput.dll') else None,
             'fm': fm, 'fm_sha256': fm_hash, 'fm_extra_files': fm_extra,
             'repo': git_describe(), 'time': time.strftime('%Y-%m-%d %H:%M:%S')}
@@ -197,27 +206,65 @@ def keep_evidence(lane):
     return dest
 
 
+def parse_netsim(net):
+    """NETSIM "delay_ms,jitter_ms,loss_pct[,seed]" -> (delay, jitter, loss, seed), seed 1 by default; None if empty.
+    Anything else raises ValueError before a lane is touched: 1, 2 or 5+ fields, a field that isn't a whole number
+    >= 0 (no spaces: the scripts pass NETSIM unquoted), delay or jitter > 60000 ms, loss > 100, seed >= 2^31 (the
+    DLL reads each with GetPrivateProfileInt into an int, main.c load_config)."""
+    if not net:
+        return None
+    v = net.split(',')
+    if len(v) not in (3, 4) or not all(re.fullmatch(r'\d{1,10}', x) for x in v):
+        raise ValueError(f'NETSIM={net!r}: want delay_ms,jitter_ms,loss_pct[,seed], whole numbers >= 0, no spaces')
+    d, j, loss, seed = (list(map(int, v)) + [1])[:4]
+    if d > 60000 or j > 60000 or loss > 100 or seed >= 2 ** 31:
+        raise ValueError(f'NETSIM={net!r}: delay and jitter <= 60000 ms, loss <= 100 %, seed < 2^31')
+    return d, j, loss, seed
+
+
+def expected_ini(mode, lane_bot, env=None):
+    """(lane, bot, ini text) that setup writes for one "lane:bot[:mode]" with the env's STEER, MAXP, DAMAGE, NETSIM.
+    Raises KeyError for an unknown mode, ValueError for a bad NETSIM, STEER (0|1), DAMAGE (0|1), MAXP (0..64) or
+    lane:bot."""
+    env = os.environ if env is None else env
+    lane, bot, *lm = lane_bot.split(':')
+    if not lane or not bot or len(lm) > 1:
+        raise ValueError(f'{lane_bot!r}: want lane:bot[:mode]')
+    for k, ok in (('STEER', ('0', '1')), ('DAMAGE', ('0', '1')), ('MAXP', tuple(str(i) for i in range(65)))):
+        if k in env and env[k] not in ok:
+            raise ValueError(f'{k}={env[k]!r}: want one of {ok[0]}..{ok[-1]}')
+    sf, rf, st = MODES[lm[0] if lm else mode]
+    st = env.get('STEER', st)
+    text = (f'[T2MPFix]\nsend_fix={sf}\nrecv_fix={rf}\nsteer_fix={st}\ntelemetry=1\nmax_players={env.get("MAXP", "0")}\n'
+            f'damage_fix={env.get("DAMAGE", "1")}\n[qa]\nenable=1\nbot=bot_{lane}.txt\n')
+    net = parse_netsim(env.get('NETSIM'))
+    if net:
+        text += 'net_delay_ms={}\nnet_jitter_ms={}\nnet_loss_pct={}\nnet_seed={}\n'.format(*net)
+    return lane, bot, text
+
+
 def setup(mode, *lane_bots):
-    """lane_bots: "lane:bot" or "lane:bot:mode" (per-lane mode override, e.g. a player without the send fix)."""
+    """lane_bots: "lane:bot" or "lane:bot:mode" (per-lane mode override, e.g. a player without the send fix).
+    Every argument, the bots and NETSIM are checked before any lane is touched; a failure after that (a DLL copy
+    while the game runs: "Permission denied") raises, so the CLI exits 1."""
+    plan = [expected_ini(mode, lb) for lb in lane_bots]
+    for lane, bot, _ in plan:
+        if not os.path.isdir(f'{TEST}/{lane}'):
+            raise ValueError(f'no lane folder {TEST}/{lane}')
+        if not os.path.isfile(f'{ROOT}/tools/qa/bots/{bot}.txt'):
+            raise ValueError(f'no bot tools/qa/bots/{bot}.txt')
     for tool in ('place.ps1', 'shot.ps1', 'input.ps1', 'unfocus.ps1'):
         shutil.copy(f'{ROOT}/tools/win/{tool}', f'{TEST}/{tool}')
-    for lb in lane_bots:
-        lane, bot, *lm = lb.split(':')
-        sf, rf, st = MODES[lm[0] if lm else mode]
-        st = os.environ.get('STEER', st)
+    for lane, bot, ini in plan:
         d = f'{TEST}/{lane}'
-        if os.environ.get('KEEP', '1') != '0':
+        if os.environ.get('KEEP', '1') != '0' or os.path.exists(f'{d}/crash.dmp'):   # a crash is kept even with KEEP=0
             kept = keep_evidence(lane)
             if kept:
                 print(f'{lane}: kept the last run\'s evidence in {os.path.relpath(kept, ROOT)}')
         shutil.copy(f'{ROOT}/mod/build/dinput.dll', f'{d}/dinput.dll')
         shutil.copy(f'{ROOT}/tools/qa/bots/{bot}.txt', f'{d}/bot_{lane}.txt')
         with open(f'{d}/T2MPFix.ini', 'w') as f:
-            f.write(f'[T2MPFix]\nsend_fix={sf}\nrecv_fix={rf}\nsteer_fix={st}\ntelemetry=1\nmax_players={os.environ.get("MAXP", "0")}\ndamage_fix={os.environ.get("DAMAGE", "1")}\n[qa]\nenable=1\nbot=bot_{lane}.txt\n')
-            net = os.environ.get('NETSIM')            # "delay_ms,jitter_ms,loss_pct[,seed]"
-            if net:
-                v = (net.split(',') + ['1'])[:4]
-                f.write(f'net_delay_ms={v[0]}\nnet_jitter_ms={v[1]}\nnet_loss_pct={v[2]}\nnet_seed={v[3]}\n')
+            f.write(ini)
         fm_config(d, os.environ.get('FM', ''))
         if os.path.isdir(f'{d}/MOVIES'):            # test copies only: no cutscenes, so sessions start fast
             os.rename(f'{d}/MOVIES', f'{d}/MOVIES_off')
@@ -225,6 +272,144 @@ def setup(mode, *lane_bots):
             if os.path.exists(f'{d}/{fn}'):
                 os.remove(f'{d}/{fn}')
     print(f'setup {mode}: {lane_bots}')
+
+
+FIX_KEYS = ('send_fix', 'recv_fix', 'steer_fix', 'max_players', 'damage_fix')   # the DLL's fix names = their ini keys
+
+
+def log_problems(log, ini):
+    """What a lane's T2MPFix.log (text, written at DLL load) says against its ini (read_ini dict): [] if the fixes
+    the ini turns on are exactly the `active:` ones, every hook is MH_OK, no signature mismatch or failed hook or
+    bot, and the netsim line is there with the ini's values iff the ini asks for netsim (main.c logs `netsim:` only
+    if its hook was tried, so the recv_heartbeat hook's status is checked too)."""
+    bad = []
+    if 'subclassed' not in log:
+        bad.append('no "subclassed" line (the QA channel never came up)')
+    act = re.findall(r'\] active:(.*)', log)
+    want = sorted(k for k in FIX_KEYS if int(ini.get(k, '1' if k != 'max_players' else '0') or 0) > 0)
+    if len(act) != 1:
+        bad.append(f'{len(act)} "active:" lines')
+    else:
+        got = sorted(act[0].split()) if 'none (stock game)' not in act[0] else []
+        if got != want:
+            bad.append(f'active {got}, the ini asks for {want}')
+    for name, status in re.findall(r'\] hook (\S+)\s+0x[0-9a-f]+: (\S+?),', log):
+        if status != 'MH_OK':
+            bad.append(f'hook {name}: {status}')
+    for pat in ('signature mismatch', 'hook failed', 'MH_Initialize failed', 'bot: cannot open'):
+        bad += [l.split('] ', 1)[-1] for l in log.splitlines() if pat in l]
+    net = [int(ini.get(k, d) or 0) for k, d in (('net_delay_ms', '0'), ('net_jitter_ms', '0'), ('net_loss_pct', '0'),
+                                                ('net_seed', '1'))]
+    lines = re.findall(r'\] netsim: delay (-?\d+) ms, jitter \+-(-?\d+) ms, loss (-?\d+)%, seed (-?\d+)', log)
+    if any(net[:3]):
+        if [tuple(map(int, l)) for l in lines] != [tuple(net)]:
+            bad.append(f'netsim lines {lines}, the ini asks for {net}')
+        if not re.search(r'\] hook recv_heartbeat\s+0x[0-9a-f]+: MH_OK,', log):
+            bad.append('no MH_OK recv_heartbeat hook (netsim is not running)')
+    elif lines:
+        bad.append(f'netsim {lines[0]} in a lane without net_* in its ini')
+    return bad
+
+
+def check_ran(mode, *lane_bots):
+    """CLI, after launch, with setup's arguments and env: each lane holds the ini setup would write and the DLL in
+    mod/build/, and its log (from this launch: launch refuses a lane with an old log) shows those fixes active,
+    the hooks in place and the netsim asked for (log_problems). Prints one line per lane; False if any is wrong.
+    The DLL is checked by its file, not by what loaded (the log names no build): a copy failed at setup is caught."""
+    build = sha256(f'{ROOT}/mod/build/dinput.dll')
+    ok = True
+    for lane, _, ini_text in [expected_ini(mode, lb) for lb in lane_bots]:
+        d = f'{TEST}/{lane}'
+        bad = []
+        dll = sha256(f'{d}/dinput.dll') if os.path.exists(f'{d}/dinput.dll') else None
+        if dll != build:
+            bad.append(f'dinput.dll {(dll or "missing")[:16]} != mod/build {build[:16]}')
+        ini_path = f'{d}/T2MPFix.ini'
+        have = open(ini_path).read() if os.path.exists(ini_path) else None
+        if have != ini_text:
+            bad.append('T2MPFix.ini is not what setup writes for these arguments')
+        log_path = f'{d}/T2MPFix.log'
+        if not os.path.exists(log_path):
+            bad.append('no T2MPFix.log')
+        else:
+            bad += log_problems(open(log_path, errors='replace').read(), read_ini(ini_path))
+        print(f'{lane}: ' + ('ran as asked' if not bad else 'FAIL ' + '; '.join(bad)))
+        ok = ok and not bad
+    return ok
+
+
+def exit_counts(log):
+    """(frames, netsim delayed, netsim dropped) from the log's last exit line, or None without one."""
+    m = re.findall(r'\] exit: frames (\d+), netsim delayed (\d+) dropped (\d+);', log)
+    return tuple(map(int, m[-1])) if m else None
+
+
+def net_asked(ini):
+    """True if the ini (read_ini dict) asks for netsim delay, jitter or loss."""
+    return any(int(ini.get(k, '0') or 0) for k in ('net_delay_ms', 'net_jitter_ms', 'net_loss_pct'))
+
+
+def netsim_problems(exits):
+    """exits: {lane: (ini dict, exit_counts or None)} of one run's lanes. Netsim ran where asked: each such lane's exit
+    line shows netsim handled a heartbeat (delayed + dropped > 0: every lane receives at least the spawn heartbeats;
+    an idle peer without send_fix sends only those, so delayed alone can be 0 by chance under loss), and, with delay
+    or jitter asked, the run's lanes delayed > 0 heartbeats in all (the observer's, in practice). [] if fine."""
+    bad, delayed, want_delay = [], 0, False
+    for lane, (ini, counts) in sorted(exits.items()):
+        if not net_asked(ini):
+            continue
+        if counts is None or counts[1] + counts[2] == 0:
+            bad.append(f'{lane}: netsim asked for, its exit line shows no heartbeat handled ({counts})')
+        delayed += counts[1] if counts else 0
+        want_delay |= any(int(ini.get(k, '0') or 0) for k in ('net_delay_ms', 'net_jitter_ms'))
+    if want_delay and delayed == 0:
+        bad.append('netsim delay asked for, no lane delayed a heartbeat')
+    return bad
+
+
+def check_quits(marker, results=None):
+    """CLI (regress.sh): every run_ab run folder newer than the marker (one with a summary.json or quit.txt; not the
+    killed mixed run) ended with a normal quit of both games: its quit.txt says "<lane>: quit after" for host and
+    client1 (quit_games writes "still running" or "not running before the quit" there, which the logs don't show),
+    and both copied logs' exit lines say 'process exit' and show netsim ran where meta.json's ini asks for it
+    (netsim_problems). Prints one line; False if a run fails or there is none."""
+    results = results or RESULTS
+    t = os.path.getmtime(marker)
+    runs = sorted(d for d in glob.glob(os.path.join(results, '*/')) if '_mixed' not in d and os.path.basename(d[:-1]) != 'lanes'
+                  and any(os.path.exists(d + f) and os.path.getmtime(d + f) > t for f in ('summary.json', 'quit.txt')))
+    bad = []
+    for d in runs:
+        name = os.path.basename(d[:-1])
+        quit_txt = open(d + 'quit.txt', errors='replace').read() if os.path.exists(d + 'quit.txt') else ''
+        meta = json.load(open(d + 'meta.json')) if os.path.exists(d + 'meta.json') else {}
+        exits = {}
+        for lane in ('host', 'client1'):
+            if not re.search(rf'^{lane}: quit after', quit_txt, re.M):
+                bad.append(f'{name}: quit.txt has no "{lane}: quit after"')
+            log = d + f'{lane}_T2MPFix.log'
+            text = open(log, errors='replace').read() if os.path.exists(log) else ''
+            state, counts = exit_state(text), exit_counts(text)
+            if state != 'process exit':
+                bad.append(f'{name}: {lane} log exit {state}')
+            exits[lane] = (meta.get(lane, {}).get('ini', {}), counts)
+        bad += [f'{name}: {b}' for b in netsim_problems(exits)]
+    ok = bool(runs) and not bad
+    print(f"{'PASS' if ok else 'FAIL'} {'normal quit, DLL exit':28s} {len(runs)} runs, {2 * len(runs)} logs and quit.txt"
+          + ''.join(f'\n  {b}' for b in bad) + ('' if runs else ' (no run found)'))
+    return ok
+
+
+def crashes(marker, results=None):
+    """CLI: crash dumps newer than the marker file under results/: a run's copy (results/<run>/*_crash.dmp) and one
+    that a later setup kept (results/lanes/<time>_<lane>[_k]/crash.dmp, e.g. a failed first attempt before a good
+    retry). Prints them; False if any."""
+    results = results or RESULTS
+    t = os.path.getmtime(marker)
+    found = sorted(p for pat in ('*/*_crash.dmp', 'lanes/*/crash.dmp')
+                   for p in glob.glob(os.path.join(results, pat)) if os.path.getmtime(p) > t)
+    for p in found:
+        print(f'CRASH {os.path.relpath(p, results)}')
+    return not found
 
 
 def check_unlocked(image='LogonUI.exe'):
@@ -235,7 +420,15 @@ def check_unlocked(image='LogonUI.exe'):
 
 
 def launch(*lanes):
+    """Start each lane's game and wait for its QA channel. False (nothing started) if a lane already has a
+    T2MPFix.log, i.e. no setup since its last run, so that log would pass for this launch's; False if a lane's QA
+    channel doesn't come up within 30 s."""
     check_unlocked()
+    stale = [lane for lane in lanes if os.path.exists(f'{TEST}/{lane}/T2MPFix.log')]
+    if stale:
+        print(f'FAIL {stale}: T2MPFix.log from an earlier run (run setup before launch); nothing launched')
+        return False
+    ok = True
     for lane in lanes:
         subprocess.Popen([f'{TEST}/{lane}/Thief2MP.exe'], cwd=f'{TEST}/{lane}',
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -247,10 +440,11 @@ def launch(*lanes):
                 break
             time.sleep(0.5)
         else:
-            print(f'{lane}: QA channel not ready'); continue
+            print(f'FAIL {lane}: QA channel not ready'); ok = False; continue
         place(lane)
         qa(lane, 'restore; activate')
     print('launched', lanes)
+    return ok
 
 
 def place(lane, shot=''):
@@ -382,9 +576,11 @@ def exit_state(log):
 def quit_games(*lanes_):
     """Quit each lane's game normally (`cmd quit_game` over the QA channel), one after the other (clients before the
     host), and wait up to 15 s for each process to end. Prints the DLL's exit_state per lane. Returns False if a game
-    was not running (it crashed or was killed before the quit), did not end by itself, or its exit wasn't
-    'process exit' (run kill() afterwards in any case)."""
+    was not running (it crashed or was killed before the quit), did not end by itself, its exit wasn't
+    'process exit', or netsim didn't run where the ini asks for it (netsim_problems; run kill() afterwards in any
+    case)."""
     ok = True
+    exits = {}
     for lane in lanes_:
         if pid_of(lane) is None:
             print(f'{lane}: not running before the quit')
@@ -396,13 +592,21 @@ def quit_games(*lanes_):
             time.sleep(0.3)
         ended = pid_of(lane) is None
         log = f'{TEST}/{lane}/T2MPFix.log'
-        state = exit_state(open(log, errors='replace').read()) if os.path.exists(log) else None
-        print(f'{lane}: {"quit" if ended else "still running"} after {time.time() - t0:.1f} s, exit line: {state}')
+        text = open(log, errors='replace').read() if os.path.exists(log) else ''
+        state, counts = exit_state(text), exit_counts(text)
+        ini = read_ini(f'{TEST}/{lane}/T2MPFix.ini')
+        exits[lane] = (ini, counts)
+        print(f'{lane}: {"quit" if ended else "still running"} after {time.time() - t0:.1f} s, exit line: {state}'
+              + (f', netsim delayed {counts[1]} dropped {counts[2]}' if counts and net_asked(ini) else ''))
         ok = ok and ended and state == 'process exit'
-    return ok
+    bad = netsim_problems(exits)
+    for b in bad:
+        print(f'FAIL {b}')
+    return ok and not bad
 
 
 def kill():
+    """Stop every game started from a lane folder (taskkill /F); False if one is still running after 20 s."""
     pids = lane_pids()
     if pids:
         subprocess.run(['taskkill.exe', '/F', *[a for p in pids for a in ('/PID', str(p))]], capture_output=True)
@@ -410,12 +614,21 @@ def kill():
         if not lane_pids():
             break
         time.sleep(0.5)
+    else:
+        left = lane_pids()
+        if left:
+            print(f'FAIL kill: still running {left}')
+            return False
     time.sleep(1)
+    return True
 
 
 if __name__ == '__main__':
     fn = globals()[sys.argv[1]]
-    r = fn(*sys.argv[2:])
+    try:
+        r = fn(*sys.argv[2:])
+    except (KeyError, ValueError) as e:   # a bad argument (mode, lane:bot, NETSIM), found before a lane is touched
+        sys.exit(f'FAIL {sys.argv[1]}: {e!r}')
     if isinstance(r, str):
         print(r)
     sys.exit(1 if r is False else 0)

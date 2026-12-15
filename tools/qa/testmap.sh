@@ -53,7 +53,7 @@ result $? "zones.json matches spec.py (else rebuild: tools/testmap/build.sh)"
 python3 -I lanes.py check_unlocked || exit 1
 clean_env() { env -u FM -u FM_DIR -u DAMAGE -u MAXP -u STEER -u NETSIM "$@"; }
 restore() {   # the host lane as before any run: stock, idle, no FM; returns 1 if that did not work (review T10)
-  python3 -I lanes.py kill >/dev/null
+  python3 -I lanes.py kill >/dev/null || { echo "FAIL restore: lanes.py kill"; return 1; }
   clean_env python3 -I lanes.py setup stock host:idle >/dev/null || { echo "FAIL restore: lanes.py setup"; return 1; }
   [ ! -e "$test/host/FMs" ] || { echo "FAIL restore: $test/host/FMs still there"; return 1; }
   ! grep -Eq '^fm [^ ;]+' "$test/host/cam_mod.ini" ||
@@ -67,7 +67,7 @@ crash_check() {   # <what>: a crash dump of this game run fails it (the next set
 }
 mkdir -p results; marker=$(mktemp -p results .testmap_start.XXXXXX)   # kept crash dumps newer than this are ours
 game_run() {   # <DAMAGE>: a fresh game run in the host lane with the FM checked above, in mission 1
-  python3 -I lanes.py kill >/dev/null
+  python3 -I lanes.py kill >/dev/null || { echo "FAIL lanes.py kill"; return 1; }
   clean_env DAMAGE=$1 FM=t2mpfix_test FM_DIR="$(dirname "$fm")" \
     python3 -I lanes.py setup "$mode" host:idle >/dev/null || return 1
   python3 -I - "$fm" <<'EOF' || { echo "FAIL the FM in the host lane is not the one checked above"; return 1; }
@@ -76,7 +76,8 @@ import lanes
 info = lanes.lane_info('host')
 sys.exit(0 if info['fm'] == 't2mpfix_test' and info['fm_sha256'] == lanes.fm_sha256(sys.argv[1])[0] else 1)
 EOF
-  python3 -I lanes.py launch host >/dev/null
+  python3 -I lanes.py launch host >/dev/null || { echo "FAIL lanes.py launch"; return 1; }
+  clean_env DAMAGE=$1 python3 -I lanes.py check_ran "$mode" host:idle || { echo "FAIL the host lane did not run what was asked"; return 1; }
   python3 -I lanes.py host_lobby host >/dev/null
   python3 -I lanes.py start host >/dev/null
   python3 -I lanes.py wait_ingame host 90

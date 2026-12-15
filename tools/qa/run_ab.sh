@@ -5,6 +5,10 @@
 # Results: tools/qa/results/<stamp>_<mode>/{host,client1}_tel.csv, {host,client1}_T2MPFix.log, meta.json (lanes.py
 # meta: mode, ini, DLL and FM SHA-256 per lane), summary.json (with that meta) and quit.txt (each run ends with a
 # normal quit, client1 then host: `lanes.py quit_games`)
+# Exit 1 (each with a FAIL line) if NETSIM is malformed (before any lane is touched), a setup, launch or kill fails, a
+# lane didn't run what was asked (lanes.py check_ran: ini, DLL hash, the log's active fixes, hooks and netsim), the
+# session doesn't start, the quit isn't normal (or a net run's exit line says netsim delayed 0), analyze.py fails, or a
+# crash dump appears (also one that a retry's setup kept in results/lanes/). A retried start prints "retry".
 set -uo pipefail
 test=${T2_TEST_DIR:?set T2_TEST_DIR to the Windows folder that holds the test lanes, as a WSL path}
 cd "$(dirname "$0")"
@@ -12,38 +16,49 @@ secs=$1; shift
 mover=${MOVER:-client1}   # which lane runs the moving bot
 bot=${BOT:-walker}        # which bot it runs (tools/qa/bots/<bot>.txt)
 [ -f "bots/$bot.txt" ] || { echo "no bot bots/$bot.txt"; exit 1; }
+python3 -I lanes.py parse_netsim "${NETSIM:-}" >/dev/null || exit 1
 stamp=$(date +%Y%m%d_%H%M%S)
+fail=0
+mkdir -p results; marker=$(mktemp -p results .run_ab_start.XXXXXX)   # crash dumps newer than this are this run's
+trap 'rm -f "$marker"' EXIT
 for mode in "$@"; do
   out=results/${stamp}_${mode}_${mover}${NETSIM:+_net${NETSIM//,/-}}${STEER:+_steer$STEER}${BOT:+_$BOT}
   mkdir -p "$out"
-  python3 -I lanes.py kill
   if [ "$mover" = host ]; then bots="host:$bot client1:idle"; else bots="host:idle client1:$bot"; fi
   started=0
   for try in 1 2; do    # injected menu clicks are occasionally dropped; relaunch once
-    python3 -I lanes.py kill
-    python3 -I lanes.py setup "$mode" $bots >/dev/null
+    [ $try = 1 ] || echo "$mode: retry (the session did not start on try 1)"
+    python3 -I lanes.py kill || { echo "FAIL $mode: lanes.py kill"; fail=1; started=-1; break; }
+    python3 -I lanes.py setup "$mode" $bots >/dev/null || { echo "FAIL $mode: lanes.py setup"; fail=1; started=-1; break; }
     python3 -I lanes.py meta host client1 "$out/meta.json"
-    python3 -I lanes.py launch host client1 >/dev/null
+    python3 -I lanes.py launch host client1 || { echo "FAIL $mode: lanes.py launch"; fail=1; }
+    python3 -I lanes.py check_ran "$mode" $bots > "$out/ran.txt" ||
+      { echo "FAIL $mode: a lane did not run what was asked: $(grep FAIL "$out/ran.txt" | tr '\n' ' ')"; fail=1; }
     python3 -I lanes.py start_session host client1 >/dev/null
     if python3 -I lanes.py wait_ingame host client1 60; then started=1; break; fi
     python3 -I lanes.py shot host "${stamp}_${mode}_nostart${try}_host" >/dev/null
     python3 -I lanes.py shot client1 "${stamp}_${mode}_nostart${try}_client1" >/dev/null
   done
-  if [ $started = 0 ]; then echo "$mode: session did not start"; continue; fi
+  [ $started = -1 ] && continue
+  if [ $started = 0 ]; then echo "FAIL $mode: session did not start"; fail=1; continue; fi
   python3 -I - "$secs" <<'EOF'
 import sys, time
 time.sleep(float(sys.argv[1]))
 EOF
   python3 -I lanes.py shot host "${stamp}_${mode}_host" >/dev/null
   # a normal quit (quit_game), so the logs end with the fixes' exit counters and the DLL's exit line; kill leftovers
-  python3 -I lanes.py quit_games client1 host > "$out/quit.txt" || echo "$mode: normal quit FAILED: $(tr '\n' ' ' < "$out/quit.txt")"
-  python3 -I lanes.py kill
+  python3 -I lanes.py quit_games client1 host > "$out/quit.txt" ||
+    { echo "FAIL $mode: normal quit: $(tr '\n' ' ' < "$out/quit.txt")"; fail=1; }
+  python3 -I lanes.py kill || { echo "FAIL $mode: lanes.py kill"; fail=1; }
   for l in host client1; do
-    cp $test/$l/T2MPFix_tel.csv "$out/${l}_tel.csv"
-    cp $test/$l/T2MPFix.log "$out/${l}_T2MPFix.log"
-    [ -f $test/$l/crash.dmp ] && echo "$mode: $l CRASHED" && cp $test/$l/crash.dmp "$out/${l}_crash.dmp"
+    cp $test/$l/T2MPFix_tel.csv "$out/${l}_tel.csv" || fail=1
+    cp $test/$l/T2MPFix.log "$out/${l}_T2MPFix.log" || fail=1
+    if [ -f $test/$l/crash.dmp ]; then echo "FAIL $mode: $l CRASHED"; cp $test/$l/crash.dmp "$out/${l}_crash.dmp"; fail=1; fi
   done
   if [ "$mover" = host ]; then snd=host; rcv=client1; else snd=client1; rcv=host; fi
   echo "== $mode: $rcv's view of $snd (moving)"
-  python3 -I analyze.py "$out/${snd}_tel.csv" "$out/${rcv}_tel.csv" --json "$out/summary.json" --meta "$out/meta.json"
+  python3 -I analyze.py "$out/${snd}_tel.csv" "$out/${rcv}_tel.csv" --json "$out/summary.json" --meta "$out/meta.json" ||
+    { echo "FAIL $mode: analyze.py"; fail=1; }
 done
+python3 -I lanes.py crashes "$marker" || { echo "FAIL crash dump(s) from this script's game runs"; fail=1; }
+exit $fail

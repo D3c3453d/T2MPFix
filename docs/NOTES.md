@@ -132,6 +132,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [Test missions: build and results (2026-12-09)](results/2026-12-09-test-missions.md)
 - [Normal quit and DLL lifetime (2026-12-10, `d87924d3…`, refine item 8)](results/2026-12-10-normal-quit.md)
 - [Regress bars that can fail: analyzer window, new metrics, bars.py (2026-12-13, `d87924d3…`, refine item 1b)](results/2026-12-13-bars-that-can-fail.md)
+- [Verify what ran (setup, check_ran, netsim at work, crash dumps); baseline on the FM, lava, 8 players (2026-12-15, `d87924d3…`, refine item 2b)](results/2026-12-15-verify-what-ran.md)
 
 ## Stock steering reads uninitialized stack (fixed by `steer_fix`)
 
