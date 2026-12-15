@@ -50,14 +50,15 @@ def mode_mix(j, ts):
 def make_run(lag=110, r_from=0, r_to=END + 1000, dz=0.0, off=(0.0, 0.0, 0.0), freeze=False, shake=0.0,
              heading_frozen=False, hb_ms=60, hb=True, fixed=True, speed=SPEED, truth_fn=None, teleport=False,
              hide=None, stutter=False, blip_before=0.0, blip_after=0.0, modes=None, marks=(), own_end=END + 1000,
-             creep=0.0):
+             creep=0.0, stop_bit0=True):
     """Sender and receiver telemetry: the receiver shows the sender `lag` ms late (its avatar raised by ZOFF; its mode
     20 ms late), its own player standing at (500, 0, 0); returns analyze()'s summary. truth_fn replaces the walk
     (speed: its speed); teleport: the sender jumps 50 units along x every 10 s; hide(t): no R row then; stutter: the
     avatar's steps alternate 0.3x and 1.7x the truth's; blip_before/blip_after: R.before/R.after raised that much on every
     10th frame; modes(j, ts): recv_fix's (mode, fallback) per frame; marks: (t, label) sender marks; own_end: the receiver's
     telemetry (its own rows and the avatar's) ends then (it quit first); creep: while "frozen" the avatar moves on at this
-    fraction of the truth's speed."""
+    fraction of the truth's speed; stop_bit0: the sender's
+    stops (velocity 0 after a moving one) carry flag bit 0."""
     base = truth_fn or (lambda t: truth(t, speed))
     def tf(t):
         x, y, z, h, m = base(t)
@@ -67,9 +68,14 @@ def make_run(lag=110, r_from=0, r_to=END + 1000, dz=0.0, off=(0.0, 0.0, 0.0), fr
         x, y, z, h, m = tf(t)
         L.append(f"L,{t}.000,{t},1,{x:.3f},{y:.3f},{z:.3f},0,0.000,0.000,0.000,{h},{m}")
     R, H = [], []
+    moving = False
     for i, t in enumerate(range(0, END, hb_ms)):
         x, y, z, h, m = tf(t)
-        S.append(f"S,{t}.000,{t},1,{i + 1},{x:.3f},{y:.3f},{z:.3f},0010,{m},0,0.000,0.000,0.000,0.000,0.000,0.000")
+        x1, y1 = tf(t + 1)[:2]
+        vx, vy = round((x1 - x) * 1000, 3), round((y1 - y) * 1000, 3)
+        stop, moving = moving and not (vx or vy), bool(vx or vy)
+        S.append(f"S,{t}.000,{t},1,{i + 1},{x:.3f},{y:.3f},{z:.3f},{0x11 if stop and stop_bit0 else 0x10:04x},{m},0,"
+                 f"0.000,0.000,0.000,{vx},{vy},0,0")
         if hb and t + 20 < own_end:
             H.append(f"H,{t + 20}.000,{t},2,{i + 1},{x:.3f},{y:.3f},{z + ZOFF:.3f},0010,{m},0,0.000,0.000,0.000")
     own = []
@@ -106,6 +112,8 @@ def make_run(lag=110, r_from=0, r_to=END + 1000, dz=0.0, off=(0.0, 0.0, 0.0), fr
 # name: (scenario, make_run kwargs, expected: 'PASS' or the bar(s) that must be among the failed ones)
 CASES = {
     'healthy fixed': ('fixed', {}, 'PASS'),
+    'stops without flag bit 0': ('fixed', dict(stop_bit0=False), {'stops_unguaranteed'}),
+    'send_only, stops without flag bit 0': ('send_only', dict(fixed=False, stop_bit0=False), {'stops_unguaranteed'}),
     'vanished after 6 s': ('fixed', dict(r_to=6000), {'avatar_missing_ms'}),
     'appears at 64 s': ('fixed', dict(r_from=64000), {'avatar_missing_ms'}),
     'sunk 3': ('fixed', dict(dz=-3.0), {'warnings', 'rest_err_max'}),
@@ -136,12 +144,13 @@ CASES = {
     'receiver quits at 50 s': ('fixed', dict(own_end=50000), {'seconds'}),
 }
 
-HEALTHY = {  # one stored run per scenario (2026-12-10, d87924d3; net60 and net150: item 9a's netsim), the bars' metrics only
+HEALTHY = {  # one stored run per scenario (2026-12-10, d87924d3; net60 and net150: item 9a's netsim), the bars' metrics only;
+    # stops_*: the regress of 2026-12-15 on item 7b's DLL (the older ones send every stop without bit 0)
     'stock': {'avatar_missing_ms': 0, 'facing_err_max': 18.5, 'fixed_frames': 0, 'frames': 6468, 'freeze_max_ms': 2263, 'ghost_by': 'heartbeat seq', 'heartbeats_per_s': 1.3, 'mode_lag_ms_max': 22.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'path_dev_max': 7.622, 'path_len_ratio': 1.186, 'r_gap_max_ms': 44, 'rest_err_max': 1.142, 'rest_stops': 7, 'seconds': 71.7, 'warnings': []},
-    'fixed': {'avatar_missing_ms': 0, 'facing_err_max': 4.8, 'fixed_frames': 6493, 'frames': 6493, 'frames_off_path_gt1': 0, 'freeze_max_ms': 0, 'frozen_moving_pct': 0.0, 'ghost_by': 'heartbeat seq', 'hb_gap_moving_max_ms': 69, 'heartbeats_per_s': 16.6, 'jumps_gt3': 0, 'lag_ms_p95': 114.0, 'mode_lag_ms_max': 22.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'moving_fallback': 0, 'moving_frames': 4209, 'moving_interpolated': 4209, 'path_dev_before_max': 0.131, 'path_dev_max': 0.074, 'path_len_ratio': 1.0, 'r_gap_max_ms': 32, 'rest_err_max': 0.046, 'rest_stops': 7, 'rest_stops_off': 0, 'seconds': 71.7, 'speed_err_p95': 0.53, 'warnings': []},
-    'fixed_net60': {'avatar_missing_ms': 0, 'facing_err_max': 5.7, 'fixed_frames': 6497, 'frames': 6497, 'frames_off_path_gt1': 0, 'freeze_max_ms': 78, 'frozen_moving_pct': 1.33, 'ghost_by': 'heartbeat seq', 'hb_gap_moving_max_ms': 163, 'heartbeats_per_s': 16, 'jumps_gt3': 0, 'lag_ms_p95': 241, 'mode_lag_ms_max': 187, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'moving_extrapolated': 2, 'moving_fallback': 0, 'moving_held': 0, 'net_guaranteed_sent': 10, 'net_guaranteed_undelivered': 0, 'net_out_of_order': 0, 'path_dev_before_max': 0.139, 'path_dev_max': 0.08, 'path_len_ratio': 1.012, 'r_gap_max_ms': 37, 'rest_err_max': 0.047, 'rest_stops': 7, 'rest_stops_off': 0, 'seconds': 71.6, 'speed_err_p95': 2.39, 'warnings': []},
-    'fixed_net150': {'avatar_missing_ms': 0, 'facing_err_max': 8.7, 'fixed_frames': 6484, 'frames': 6484, 'frames_off_path_gt1': 0, 'freeze_max_ms': 130, 'frozen_moving_pct': 14.86, 'ghost_by': 'heartbeat seq', 'hb_gap_moving_max_ms': 261, 'heartbeats_per_s': 11.7, 'jumps_gt3': 0, 'lag_ms_p95': 419, 'mode_lag_ms_max': 543, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'moving_extrapolated': 62, 'moving_fallback': 1, 'moving_held': 7, 'net_guaranteed_sent': 10, 'net_guaranteed_undelivered': 0, 'net_out_of_order': 0, 'path_dev_before_max': 0.72, 'path_dev_max': 0.72, 'path_dev_p95': 0.008, 'path_len_ratio': 1.064, 'r_gap_max_ms': 34, 'rest_err_max': 0.044, 'rest_stops': 7, 'rest_stops_off': 0, 'seconds': 71.7, 'speed_err_p95': 5.99, 'warnings': []},
-    'send_only': {'avatar_missing_ms': 0, 'facing_err_max': 3.4, 'fixed_frames': 0, 'frames': 6476, 'ghost_by': 'heartbeat seq', 'heartbeats_per_s': 16.6, 'mode_lag_ms_max': 20.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'path_len_ratio': 1.116, 'r_gap_max_ms': 29, 'rest_err_max': 0.58, 'rest_stops': 7, 'seconds': 71.6, 'warnings': []},
+    'fixed': {'avatar_missing_ms': 0, 'facing_err_max': 4.8, 'fixed_frames': 6493, 'frames': 6493, 'frames_off_path_gt1': 0, 'freeze_max_ms': 0, 'frozen_moving_pct': 0.0, 'ghost_by': 'heartbeat seq', 'hb_gap_moving_max_ms': 69, 'heartbeats_per_s': 16.6, 'jumps_gt3': 0, 'lag_ms_p95': 114.0, 'mode_lag_ms_max': 22.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'moving_fallback': 0, 'moving_frames': 4209, 'moving_interpolated': 4209, 'path_dev_before_max': 0.131, 'path_dev_max': 0.074, 'path_len_ratio': 1.0, 'r_gap_max_ms': 32, 'rest_err_max': 0.046, 'rest_stops': 7, 'rest_stops_off': 0, 'seconds': 71.7, 'speed_err_p95': 0.53, 'stops_sent': 6, 'stops_unguaranteed': 0, 'warnings': []},
+    'fixed_net60': {'avatar_missing_ms': 0, 'facing_err_max': 5.7, 'fixed_frames': 6497, 'frames': 6497, 'frames_off_path_gt1': 0, 'freeze_max_ms': 78, 'frozen_moving_pct': 1.33, 'ghost_by': 'heartbeat seq', 'hb_gap_moving_max_ms': 163, 'heartbeats_per_s': 16, 'jumps_gt3': 0, 'lag_ms_p95': 241, 'mode_lag_ms_max': 187, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'moving_extrapolated': 2, 'moving_fallback': 0, 'moving_held': 0, 'net_guaranteed_sent': 10, 'net_guaranteed_undelivered': 0, 'net_out_of_order': 0, 'path_dev_before_max': 0.139, 'path_dev_max': 0.08, 'path_len_ratio': 1.012, 'r_gap_max_ms': 37, 'rest_err_max': 0.047, 'rest_stops': 7, 'rest_stops_off': 0, 'seconds': 71.6, 'speed_err_p95': 2.39, 'stops_sent': 6, 'stops_unguaranteed': 0, 'warnings': []},
+    'fixed_net150': {'avatar_missing_ms': 0, 'facing_err_max': 8.7, 'fixed_frames': 6484, 'frames': 6484, 'frames_off_path_gt1': 0, 'freeze_max_ms': 130, 'frozen_moving_pct': 14.86, 'ghost_by': 'heartbeat seq', 'hb_gap_moving_max_ms': 261, 'heartbeats_per_s': 11.7, 'jumps_gt3': 0, 'lag_ms_p95': 419, 'mode_lag_ms_max': 543, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'moving_extrapolated': 62, 'moving_fallback': 1, 'moving_held': 7, 'net_guaranteed_sent': 10, 'net_guaranteed_undelivered': 0, 'net_out_of_order': 0, 'path_dev_before_max': 0.72, 'path_dev_max': 0.72, 'path_dev_p95': 0.008, 'path_len_ratio': 1.064, 'r_gap_max_ms': 34, 'rest_err_max': 0.044, 'rest_stops': 7, 'rest_stops_off': 0, 'seconds': 71.7, 'speed_err_p95': 5.99, 'stops_sent': 6, 'stops_unguaranteed': 0, 'warnings': []},
+    'send_only': {'avatar_missing_ms': 0, 'facing_err_max': 3.4, 'fixed_frames': 0, 'frames': 6476, 'ghost_by': 'heartbeat seq', 'heartbeats_per_s': 16.6, 'mode_lag_ms_max': 20.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'path_len_ratio': 1.116, 'r_gap_max_ms': 29, 'rest_err_max': 0.58, 'rest_stops': 7, 'seconds': 71.6, 'stops_sent': 6, 'stops_unguaranteed': 0, 'warnings': []},
     'recv_only': {'avatar_missing_ms': 0, 'facing_err_max': 18.8, 'fixed_frames': 0, 'frames': 6477, 'ghost_by': 'heartbeat seq', 'heartbeats_per_s': 1.3, 'mode_lag_ms_max': 21.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'path_len_ratio': 1.208, 'r_gap_max_ms': 37, 'rest_err_max': 1.153, 'rest_stops': 7, 'seconds': 71.7, 'warnings': []},
     'steer_only': {'avatar_missing_ms': 0, 'facing_err_max': 18.3, 'fixed_frames': 0, 'frames': 6471, 'ghost_by': 'heartbeat seq', 'heartbeats_per_s': 1.3, 'mode_lag_ms_max': 20.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'path_dev_max': 3.01, 'path_len_ratio': 1.168, 'r_gap_max_ms': 27, 'rest_err_max': 0.329, 'rest_stops': 7, 'seconds': 71.7, 'warnings': []},
     'mixed': {'avatar_missing_ms': 0, 'facing_err_max': 19.1, 'fixed_frames': 0, 'frames': 6144, 'ghost_by': 'heartbeat seq', 'heartbeats_per_s': 1.4, 'mode_lag_ms_max': 22.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'path_dev_max': 3.037, 'path_len_ratio': 1.153, 'r_gap_max_ms': 33, 'rest_err_max': 0.366, 'rest_stops': 7, 'seconds': 68.2, 'warnings': []},
@@ -160,21 +169,22 @@ _STOCK_RATE_BAD = {'heartbeats_per_s': [0.49, 3.01]}
 _FIXED_BAD = {'fixed_frames': [lambda h: h['frames'] - 1], 'path_dev_max': [0.5], 'frames_off_path_gt1': [1],
               'jumps_gt3': [1], 'freeze_max_ms': [300], 'rest_stops_off': [1], 'rest_err_max': [0.2],
               'path_len_ratio': [0.89, 1.16]}
+_SEND_FIX_BAD = {'stops_sent': [2], 'stops_unguaranteed': [1]}
 BAD = {
     'stock': _COMMON_BAD | _MODE_BAD | _STOCK_RATE_BAD | {'path_dev_max': [1.0], 'freeze_max_ms': [1000],
                                                            'fixed_frames': [1]},
-    'fixed': _COMMON_BAD | _MODE_BAD | _FIXED_BAD | {
+    'fixed': _COMMON_BAD | _MODE_BAD | _FIXED_BAD | _SEND_FIX_BAD | {
         'lag_ms_p95': [300], 'speed_err_p95': [1.5], 'hb_gap_moving_max_ms': [300], 'heartbeats_per_s': [9.99],
         'facing_err_max': [10], 'moving_interpolated': [lambda h: h['moving_frames'] - 1], 'moving_fallback': [1],
         'frozen_moving_pct': [1]},
-    'fixed_net60': _COMMON_BAD | _FIXED_BAD | _NET_BAD | {
+    'fixed_net60': _COMMON_BAD | _FIXED_BAD | _SEND_FIX_BAD | _NET_BAD | {
         'lag_ms_p95': [400], 'speed_err_p95': [4], 'hb_gap_moving_max_ms': [500], 'heartbeats_per_s': [9.99],
         'facing_err_max': [10], 'mode_lag_ms_max': [400]},
-    'fixed_net150': _COMMON_BAD | _FIXED_BAD | _NET_BAD | {
+    'fixed_net150': _COMMON_BAD | _FIXED_BAD | _SEND_FIX_BAD | _NET_BAD | {
         'path_dev_max': [1.5], 'path_dev_p95': [0.05], 'frames_off_path_gt1': [41], 'freeze_max_ms': [600],
         'lag_ms_p95': [700], 'hb_gap_moving_max_ms': [800], 'heartbeats_per_s': [7.99], 'facing_err_max': [15],
         'mode_lag_ms_max': [1000]},
-    'send_only': _COMMON_BAD | _MODE_BAD | {'heartbeats_per_s': [9.99], 'fixed_frames': [1]},
+    'send_only': _COMMON_BAD | _MODE_BAD | _SEND_FIX_BAD | {'heartbeats_per_s': [9.99], 'fixed_frames': [1]},
     'recv_only': _COMMON_BAD | _MODE_BAD | _STOCK_RATE_BAD | {'fixed_frames': [1]},
     'steer_only': _COMMON_BAD | _MODE_BAD | _STOCK_RATE_BAD | {'path_dev_max': [4], 'fixed_frames': [1]},
     'mixed': _COMMON_BAD | _MODE_BAD | _STOCK_RATE_BAD | {'path_dev_max': [4], 'fixed_frames': [1]},
@@ -233,6 +243,8 @@ def static_checks():
                 r = dict(h, **gone) if gone else {x: y for x, y in h.items() if x != k}
                 ok, failed, _ = bars.check(sc, r)
                 check(not ok and k in {f[0] for f in failed}, f"{sc}: {k} missing ({gone}) should fail: {failed}")
+        if 'stops_sent' in keys:
+            check(bars.check(sc, dict(h, stops_sent=3))[0], f"{sc}: 3 stops are enough")
         # report-only metrics never fail, however bad, and are reported with their value
         worst = dict(h, **{k: 1e9 for k, _ in bars.REPORT[sc] if k not in keys})
         ok, failed, rep = bars.check(sc, worst)

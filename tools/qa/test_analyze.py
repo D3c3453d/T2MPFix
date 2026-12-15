@@ -374,8 +374,8 @@ check(not any(k.startswith(('lift_', 'path_dev_rel', 'aim_err')) for k in good),
 from analyze import load, LiftTrack, load_lift
 _, Rl, Hl, Sl, _ = load(write([Hv[0], "S,10.000,0,1,7,1.000,0.000,3.000,0410,0,77,50.000,0.000,12.000,0.100,0.200,0.300",
                                 R_lift()[0], "S,11.000,0,1,8,1.000,0.000,3.000,0010,0"]))
-check(Sl[0][:8] == (10.0, 7, 1, 1.0, 0.0, 3.0, 0x410, 0) and Sl[0][8:] == (77, (50.0, 0.0, 12.0), (0.1, 0.2, 0.3))
-      and Sl[1][8:] == (None, None, None) and Hl[0][8] == 77 and Hl[0][10] == (0.0, 0.0, 5.0)
+check(Sl[0][:8] == (10.0, 7, 1, 1.0, 0.0, 3.0, 0x410, 0) and Sl[0][8:] == (77, (50.0, 0.0, 12.0), (0.1, 0.2, 0.3), None)
+      and Sl[1][8:] == (None, None, None, None) and Hl[0][8] == 77 and Hl[0][10] == (0.0, 0.0, 5.0)
       and Rl[0]['relobj'] == 77 and Rl[0]['relpos'] == lift_pos(-1000), f"load: {Sl} {Hl} {Rl}")
 lt = LiftTrack({77: [(0.0, (0, 0, 0), (0, 0, 0)), (100.0, (0, 0, 10), (0, 0, 0)), (400.0, (0, 0, 40), (0, 0, 0))]})
 check(lt.lift_at(77, 0) == (0, 0, 0) and lt.lift_at(77, 400) == (0, 0, 40) and lt.lift_at(77, 50) == (0, 0, 5) and lt.lift_at(77, 100) == (0, 0, 10) and lt.lift_at(77, 250) is None
@@ -749,5 +749,62 @@ check((w['net_guaranteed_sent'], w['net_guaranteed_undelivered'], w['net_flushed
       f"flushed with its ghost (the sender left): not undelivered: {w}")
 w = net_metrics([sn(100, 2)], [ev(50, 2, 'flushed')], 99999, yes)
 check(w['net_guaranteed_undelivered'] == 1, f"an earlier flush of the same seq excuses nothing: {w}")
+# x. (refine item 7b) flag bit 0 (guaranteed, accepted late) on the sender's stops, relobj changes and turn ends
+from analyze import load, bit0_metrics
+def sv(t, seq, vel, flags=0x18, ang=0, obj=1, rel=0, cols=True):
+    return (f"S,{t:.3f},0,{obj},{seq},1.000,2.000,3.000,{flags:04x},0,{rel},0.000,0.000,0.000,{vel[0]:.9g},{vel[1]:.9g},{vel[2]:.9g}"
+            + (f",{ang}" if cols else ""))
+go, still0, creep = (0, -2.5, 0), (0, 0, 0), (0, 0.0004, 0)
+def b0(*rows, inside=yes):
+    return bit0_metrics(load(write(list(rows)))[3], inside)
+def b0v(m): return tuple(m[k] for k in ('stops_sent', 'stops_unguaranteed', 'relobj_changes_sent', 'relobj_changes_unguaranteed',
+                                        'turn_stops_sent', 'turn_stops_unguaranteed'))
+check(b0v(b0(sv(0, 1, go), sv(50, 2, still0, 0x19), sv(350, 3, still0), sv(900, 4, go), sv(950, 5, still0))) == (2, 1, 0, 0, 0, 0),
+      "two stops, the second without bit 0; a rest repeat is no stop")
+check(b0v(b0(sv(0, 1, go), sv(50, 2, creep), sv(100, 3, still0, 0x19)))[:2] == (1, 0), "0.0004 u/s is not stopped yet")
+check(b0v(b0(sv(0, 1, still0), sv(50, 2, still0)))[:2] == (0, 0), "standing from the first row: no stop")
+for ax in range(3):
+    v = [0, 0, 0]; v[ax] = 1.0
+    check(b0v(b0(sv(0, 1, v), sv(50, 2, still0)))[:2] == (1, 1), f"a stop from moving on axis {ax}")
+check(b0v(b0(sv(0, 1, go, obj=1), sv(50, 2, still0, obj=3)))[:2] == (0, 0), "another object's row (a new player object) is no stop")
+check(b0v(b0(sv(0, 1, go), sv(50, 2, go, 0x41d, rel=27), sv(100, 3, go, 0x418, rel=27), sv(150, 4, go, 0x1c)))[2:4] == (2, 1),
+      "relobj changes: on with bit 0, riding is none, off without")
+check(b0v(b0(sv(0, 1, go, 0x1c)))[2:4] == (1, 1), "a relobj change in the first row counts (it needs no row before)")
+check(b0v(b0(sv(0, 1, still0, ang=700), sv(50, 2, still0, ang=300), sv(150, 3, still0, 0x19), sv(900, 4, still0, ang=-9),
+             sv(950, 5, still0)))[4:] == (2, 1), "turns on the spot: the first ends with bit 0, the second without")
+check(b0v(b0(sv(0, 1, go, ang=700), sv(50, 2, go)))[4:] == (0, 0), "a turn that ends while walking is not counted")
+check(b0v(b0(sv(0, 1, still0, ang=700), sv(50, 2, still0, 0x1a)))[4:] == (0, 0), "flag 2: the field is no turn rate")
+check(b0v(b0(sv(0, 1, go, cols=False), sv(50, 2, still0, cols=False))) == (1, 1, 0, 0, None, None), "telemetry before item 7b: no turn rate")
+check(b0v(b0(hb('S', 0, 1, 1, (0, 0, 0)), hb('S', 50, 1, 2, (0, 0, 0)))) == (None,) * 6, "telemetry before item 3b: no velocity")
+check(b0v(b0()) == (None,) * 6, "no sends: nothing to say")
+check(b0v(b0(sv(0, 1, go), sv(50, 2, still0), sv(100, 3, go), sv(150, 4, still0, 0x19), inside=lambda t: 50 <= t < 150))[:2] == (1, 1),
+      "only the stops inside the window; the row before may lie outside")
+for v, what in (((0, 0, -3), "falling"), ((2.5, -2.5, 0), "moving diagonally"), ((0, 1e-6, 0), "1e-6")):
+    check(b0v(b0(sv(0, 1, go), sv(50, 2, v)))[:2] == (0, 0), f"{what} is no stop")
+check(b0v(b0(sv(0, 1, go, ang=700), sv(50, 2, still0))) == (1, 1, 0, 0, 1, 1), "a stop that ends a turn counts as both")
+check(b0v(b0(sv(0, 1, still0, ang=-700), sv(50, 2, still0, ang=-90)))[4:] == (0, 0) and
+      b0v(b0(sv(0, 1, still0, ang=700), sv(50, 2, still0, ang=1)))[4:] == (0, 0), "any rate but 0 is still turning")
+check(load(write([sv(0, 1, go, ang=-700)]))[3][0][11] == -700, "load: the turn rate is signed")
+check(b0v(b0(sv(0, 1, go, 0x418, ang=5), sv(50, 2, still0, 0x418))) == (1, 1, 0, 0, 1, 1), "on a lift too")
+check(b0v(b0(sv(0, 1, go), sv(50, 2, still0, cols=False)))[4:] == (None, None), "one row without the rate: unknown")
+cut = write([sv(0, 1, go), sv(50, 2, still0)])
+open(cut, 'a').write("S,100.000,0,1,3,1.000,2.000,3.000,0018,0,0,0.0")
+check(b0v(bit0_metrics(load(cut)[3], yes))[:2] == (1, 1), "a last row cut off when the game was killed is dropped")
+m4 = analyze(sender(extra=["M,2400.000,0,mark a", "M,3040.000,0,mark c", "M,3060.000,0,mark a", "M,4000.000,0,mark b", sv(3000, 1, go), sv(3050, 2, still0), sv(5000, 3, go),
+                           sv(5050, 4, still0, 0x19)]), receiver(lambda t: lift(path(max(0, t - 150)))))
+check((m4['stops_sent'], m4['stops_unguaranteed']) == (2, 1), f"in the summary: {m4.get('stops_sent')}")
+check([(m4['windows'][k]['stops_sent'], m4['windows'][k]['stops_unguaranteed']) for k in 'abc'] == [(0, 0), (1, 0), (1, 1)],
+      "per window, the row before a stop outside it")
+# y. (refine item 7b) the offset band's |xy|: 0.4 for an avatar recv_fix steers, 1.0 for a stock-steered one (it cuts corners)
+def off_run(dx, fixed, dz=0.0):
+    rows = R_rows(lambda t: (lambda p: (p[0] + dx, p[1], p[2] + dz))(lift(path_stop(max(0, t - 150)))))
+    return analyze(sender(path_stop), write([r if fixed(i) else r.replace(',1,0,100', ',0,0,100') for i, r in enumerate(rows)]))
+real_offset = lambda r: math.hypot(*r['offset'][:2])
+for dx, fixed, warned in ((-0.6, lambda i: True, True), (-0.6, lambda i: False, False), (-1.2, lambda i: False, True),
+                          (-0.6, lambda i: i % 4 != 0, True), (-0.6, lambda i: i % 4 == 0, False)):
+    o = off_run(dx, fixed)
+    check(near(real_offset(o), abs(dx), 0.15) and (o['offset_warning'] is not None) == warned,
+          f"dx {dx}, {o['fixed_frames']} of {o['frames']} frames fixed: {o['offset']} {o['offset_warning']}")
+check(off_run(0, lambda i: False, dz=-0.3)['offset_warning'] is not None, "the height's band is the same for both")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

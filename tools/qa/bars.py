@@ -53,6 +53,10 @@ FIXED = [
     ('rest_err_max', '<', 0.2, 'healthy 0.046-0.049; two lost "stopped" heartbeats leave 0.24 (item 7)'),
     ('path_len_ratio', 'range', (0.9, 1.15), 'healthy 1.000-1.054; stock-like 1.110-1.208'),
 ]
+SEND_FIX = [   # what send_fix sends (refine item 7b)
+    ('stops_sent', '>=', 3, 'the walker stops 6 times in 70 s: fewer and the next bar proves nothing'),
+    ('stops_unguaranteed', '==', 0, 'every stop carries flag bit 0, as stock\'s do (DLLs before item 7b: 6 of 6 without)'),
+]
 STOCK_RATE = [('heartbeats_per_s', 'range', (0.5, 3), 'a sender without send_fix: healthy 1.3-1.4 hb/s; none: 0')]
 REPORT_FIXED = [
     ('path_dev_before_max', 'R.before, one engine frame after R.after: which one the player sees is Unknown (bars on '
@@ -82,7 +86,7 @@ BARS = {
         ('path_dev_max', '>', 1.0, 'the control must show the bug: healthy 7.62-7.85'),
         ('freeze_max_ms', '>', 1000, 'the second sign of the bug (session 1): healthy 2263-2658'),
         ('fixed_frames', '==', 0, 'stock steering')]),
-    'fixed': merged(COMMON, LOCAL_MODE, FIXED, [
+    'fixed': merged(COMMON, LOCAL_MODE, FIXED, SEND_FIX, [
         ('lag_ms_p95', '<', 300, 'healthy 113-114; 1.4 s late: > 1400'),
         ('speed_err_p95', '<', 1.5, 'healthy 0.52-0.53 (session 1: < 1.5)'),
         ('hb_gap_moving_max_ms', '<', 300, 'healthy 69-70; stock rate ~2000'),
@@ -91,7 +95,7 @@ BARS = {
         ('moving_interpolated', 'eq', 'moving_frames', 'healthy: every moving frame interpolated on localhost'),
         ('moving_fallback', '==', 0, 'healthy 0'),
         ('frozen_moving_pct', '<', 1, 'healthy 0-0.04 % on localhost (the loss stutter of item 5b needs loss)')]),
-    'fixed_net60': merged(COMMON, FIXED, NET, [
+    'fixed_net60': merged(COMMON, FIXED, SEND_FIX, NET, [
         ('path_dev_max', '<', 0.5, 'healthy 0.064-0.300'),
         ('lag_ms_p95', '<', 400, 'healthy 241-242'),
         ('speed_err_p95', '<', 4, 'healthy 2.39-2.60 (session 1: < 4)'),
@@ -99,7 +103,7 @@ BARS = {
         ('heartbeats_per_s', '>=', 10, 'healthy 15.9-16.0'),
         ('facing_err_max', '<', 10, 'healthy 4.0-5.7 deg'),
         ('mode_lag_ms_max', '<', 400, 'healthy 105-223; two round trips: 60 + 30 + 2 x 120 + ~40 ms = 370')]),
-    'fixed_net150': merged(COMMON, FIXED, NET, [
+    'fixed_net150': merged(COMMON, FIXED, SEND_FIX, NET, [
         # a gap of 400-530 ms behind a retransmitted heartbeat: recv_fix extrapolates 100 ms, then holds, and may overshoot
         # a turn, a stop or a wall by 100 ms of the truth's speed (runs at 10 u/s, at most 15.4). Back to < 0.5 and 0
         # frames (the bars until item 9a: healthy 0.136-0.309 on the old netsim) once items 5b and 5c are done.
@@ -113,7 +117,7 @@ BARS = {
         ('heartbeats_per_s', '>=', 8, 'healthy 11.5-11.7 (16.6 sent, 10 % lost, the rest of the gap: two in one frame)'),
         ('facing_err_max', '<', 15, 'healthy 5.9-9.1 deg'),
         ('mode_lag_ms_max', '<', 1000, 'healthy 424-551; two round trips: 150 + 75 + 2 x 300 + ~40 ms = 865')]),
-    'send_only': merged(COMMON, LOCAL_MODE, [
+    'send_only': merged(COMMON, LOCAL_MODE, SEND_FIX, [
         ('heartbeats_per_s', '>=', 10, 'send_fix on the sender: healthy 16.6'),
         ('fixed_frames', '==', 0, 'stock steering on the receiver')]),
     'recv_only': merged(COMMON, LOCAL_MODE, STOCK_RATE, [

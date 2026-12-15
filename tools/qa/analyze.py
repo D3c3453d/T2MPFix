@@ -46,8 +46,8 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                rest_stop_err_max the worst stop's median.
   offset       median displayed - true (the engine's AvatarZOffset between the physics origin and the
                avatar model), removed before measuring. offset_warning is set when it leaves the band
-               measured from stored runs: |xy| <= 0.4 and z within 0.15 of the AvatarZOffset (1.41, or the
-               value measured from matched heartbeats H.z - S.z). A shift along the path looks like lag and
+               measured from stored runs: |xy| <= 0.4 (1.0 for an avatar recv_fix does not steer on most frames) and z
+               within 0.15 of the AvatarZOffset (1.41, or the value measured from matched heartbeats H.z - S.z). A shift along the path looks like lag and
                is absorbed, so only displacements no lag explains (across turns) reach the xy part.
   ghost        the receiver's object for the sender: the one whose received heartbeats (H rows) match the
                sender's sent ones (S rows: same seq, same x/y, z + 0..3), else the track closest to the true
@@ -109,6 +109,11 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                (0 says nothing in a window with net_guaranteed_sent 0),
                net_guaranteed_ms_max the longest time from such a send to its delivery. net_out_of_order: delivered
                messages whose seq is not newer than the one delivered before (0 but in the stress mode NET_REORDER=1).
+  stops_*      (refine item 7b) flag bit 0 (guaranteed, taken even when late) on the three kinds of sends that send_fix could
+               take from stock without it (mode changes and a turn's end while moving are not counted), from the sender's S rows: stops_sent the heartbeats with velocity exactly 0 after a moving one, relobj_changes_sent
+               those with flag 0x4, turn_stops_sent those of a standing player with turn rate 0 after a turning one;
+               *_unguaranteed the ones among them without bit 0. Telemetry before item 7b has no turn rate (turn_stops_*
+               None) and prints the velocity with 3 decimals, so a velocity under 0.0005 counts as a stop there.
 Teleports: a step of more than TELEPORT (3) units between two of the sender's L rows (a QA place, a teleport trap)
 breaks the true path: path_dev and lag_ms never match the avatar onto the line between its ends, and sender_travelled
 leaves it out (a place is no travel and can't silence "barely moved").
@@ -120,12 +125,14 @@ always estimated on the whole run."""
 import bisect, json, math, statistics, sys
 
 ZOFF = 1.41            # AvatarZOffset seen in every stored run (H.z - S.z, and the median offset with fixes on)
-OFF_XY_MAX = 0.4       # stored runs: |xy| <= 0.30 (stock, corner cutting biases the median), 0.0 with fixes on
+OFF_XY_MAX = 0.4       # an avatar recv_fix steers (over half the frames): 0.00 in every stored run (101 until 2026-12-15)
+OFF_XY_STOCK = 1.0     # a stock-steered one: 75 stored runs <= 0.43, one 0.73 (it cuts corners, which biases the median)
 OFF_Z_TOL = 0.15       # stored runs: z 1.35..1.41
 MOVING = 2.0           # u/s: the true player counts as moving
 TELEPORT = 3.0         # a true-path step longer than this between two L rows is a teleport (QA place, teleport trap):
                        # a break in the path, not motion
 FLAG_RELOBJ, FLAG_RELOBJ_CHANGED = 0x400, 0x4
+FLAG_GUARANTEED, FLAG_NO_TURN_RATE = 0x1, 0x2
 TURNING = 50.0         # deg/s over 100 ms: the sender turns (the facing lag is fitted on those frames)
 MODE_SHOWN_MS = 1500  # ms: a mode change of the sender not shown on the avatar by then counts as missed
 REST_DEG = 0.5         # deg: the sender's heading counts as unchanged (a resting heading does not change at all)
@@ -145,13 +152,15 @@ FROZEN_RATIO = 0.2     # the lag-shifted truth moves at least FROZEN_MOVING and 
 
 def load(path):
     """L (t, x, y, z), R dicts, H (t, seq, obj, x, y, z, flags, mode, relobj, None, vel),
-    S (t, seq, obj, x, y, z, flags, mode, relobj, relobj's world position, vel), M (t, text). Telemetry before refine
+    S (t, seq, obj, x, y, z, flags, mode, relobj, relobj's world position, vel, turn rate), M (t, text). Telemetry before refine
     item 3b has no relobj, relobj position or velocity: R relobj/relpos and H/S [8:] are then None; before item 6 R
     facing/facing_target/pmode are None (L's heading and mode: load_facing). Older callers use only the leading
     fields."""
     L, R, H, S, M = [], [], [], [], []
     with open(path, newline='') as f:
         for line in f:
+            if not line.endswith('\n'):
+                break  # cut off when the game was killed: a shorter number or fewer columns would parse
             p = line.rstrip('\n').split(',')
             k = p[0]
             try:
@@ -173,7 +182,7 @@ def load(path):
                               int(p[9])) + ext)
                 elif k == 'S':
                     ext = ((int(p[10]), tuple(map(float, p[11:14])), tuple(map(float, p[14:17]))) if len(p) > 16
-                           else (None, None, None))
+                           else (None, None, None)) + (int(p[17]) if len(p) > 17 else None,)
                     S.append((float(p[1]), int(p[4]), int(p[3]), float(p[5]), float(p[6]), float(p[7]), int(p[8], 16),
                               int(p[9])) + ext)
                 elif k == 'M':
@@ -181,6 +190,28 @@ def load(path):
             except (ValueError, IndexError):
                 pass  # a line cut off when the game was killed
     return L, R, H, S, M
+
+
+def bit0_metrics(S, inside):
+    """The stops_*, relobj_changes_* and turn_stops_* metrics (docstring) of the sender's S rows (load()) inside(t) the
+    window; the row before may lie outside it. None where the telemetry lacks the column (or there is no S row)."""
+    vel = bool(S) and all(s[10] is not None for s in S)
+    rate = vel and all(s[11] is not None for s in S)
+    stop, rel, turn = [], [], []
+    for a, b in zip([None] + S, S):
+        if not inside(b[0]):
+            continue
+        bare = not b[6] & FLAG_GUARANTEED
+        if b[6] & FLAG_RELOBJ_CHANGED:
+            rel.append(bare)
+        if not vel or a is None or a[2] != b[2] or any(b[10]):
+            continue
+        if any(a[10]):
+            stop.append(bare)
+        if rate and not b[6] & FLAG_NO_TURN_RATE and b[11] == 0 and a[11] != 0:
+            turn.append(bare)
+    return {k: v for name, xs, known in (('stops', stop, vel), ('relobj_changes', rel, vel), ('turn_stops', turn, rate))
+            for k, v in ((name + '_sent', len(xs) if known else None), (name + '_unguaranteed', sum(xs) if known else None))}
 
 
 def load_net(path):
@@ -813,7 +844,7 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facin
         if j >= 0 and H[j][6] & FLAG_RELOBJ:
             rel_s += (b['t'] - a['t']) / 1000
     sends_rel = sum(1 for s in sends if s[6] & FLAG_RELOBJ)
-    return lift_metrics(F, hbs, lift, sends, inside) | facing_metrics(fr, keep, Rw, facing, inside, rows) | {
+    return bit0_metrics(S, inside) | lift_metrics(F, hbs, lift, sends, inside) | facing_metrics(fr, keep, Rw, facing, inside, rows) | {
         'seconds': round(dur, 1), 'frames': len(F),
         'sender_travelled': round(travelled, 1),
         'warning': 'sender barely moved: this run proves nothing' if travelled < dur else None,
@@ -888,7 +919,8 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     zs = [h[5] - s[5] for s, h in pairs if not (s[6] | h[6]) & FLAG_RELOBJ]
     zoff = statistics.median(zs) if len(zs) >= 5 else ZOFF
     off_warn = None
-    if math.hypot(off[0], off[1]) > OFF_XY_MAX or abs(off[2] - zoff) > OFF_Z_TOL:
+    xy_max = OFF_XY_MAX if 2 * sum(r['fixed'] for r in rows) > len(rows) else OFF_XY_STOCK
+    if math.hypot(off[0], off[1]) > xy_max or abs(off[2] - zoff) > OFF_Z_TOL:
         off_warn = (f'offset {[round(x, 2) for x in off]} is not the AvatarZOffset [0, 0, {zoff:.2f}]: '
                     'the avatar may sink, float or sit beside its path, and path_dev hides it')
 
