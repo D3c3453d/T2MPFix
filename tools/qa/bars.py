@@ -39,7 +39,7 @@ LOCAL_MODE = [
 NET = [   # the mode bars were report-only until item 9a: the old netsim filled the mode at arrival (241-1501 mismatch frames)
     ('mode_mismatch_frames', '==', 0, 'healthy 0 (DLL d87924d3 and its netsim: 241-1501)'),
     ('mode_missed', '==', 0, 'healthy 0: mode changes go guaranteed'),
-    ('net_guaranteed_sent', '>=', 5, 'healthy 10 (the walker\'s mode changes): fewer and the next bar proves nothing'),
+    ('net_guaranteed_sent', '>=', 5, 'healthy 16 (the walker\'s 10 mode changes and 6 stops): fewer and the next bar proves nothing'),
     ('net_guaranteed_undelivered', '==', 0, 'the netsim never loses a guaranteed heartbeat'),
     ('net_out_of_order', '==', 0, 'the netsim keeps each ghost\'s order (NET_REORDER=1, the stress mode: hundreds)'),
 ]
@@ -102,15 +102,15 @@ BARS = {
         ('hb_gap_moving_max_ms', '<', 500, 'healthy 143-199'),
         ('heartbeats_per_s', '>=', 10, 'healthy 15.9-16.0'),
         ('facing_err_max', '<', 10, 'healthy 4.0-5.7 deg'),
-        ('mode_lag_ms_max', '<', 400, 'healthy 105-223; two round trips: 60 + 30 + 2 x 120 + ~40 ms = 370')]),
+        ('mode_lag_ms_max', '<', 400, 'healthy 97-223; two round trips: 60 + 30 + 2 x 120 + ~40 ms = 370')]),
     'fixed_net150': merged(COMMON, FIXED, SEND_FIX, NET, [
         # a gap of 400-530 ms behind a retransmitted heartbeat: recv_fix extrapolates 100 ms, then holds, and may overshoot
         # a turn, a stop or a wall by 100 ms of the truth's speed (runs at 10 u/s, at most 15.4). Back to < 0.5 and 0
         # frames (the bars until item 9a: healthy 0.136-0.309 on the old netsim) once items 5b and 5c are done.
-        ('path_dev_max', '<', 1.5, 'healthy 0.566-0.829; 100 ms at the fastest 15.4 u/s: 1.5'),
+        ('path_dev_max', '<', 1.5, 'healthy 0.282-0.829; 100 ms at the fastest 15.4 u/s: 1.5'),
         ('path_dev_p95', '<', 0.05, 'healthy 0.008-0.009: off the path only in such a gap; stock-like ~6'),
         ('frames_off_path_gt1', '<=', 40, 'healthy 0; one overshoot held through a gap of two round trips: ~40 frames'),
-        ('freeze_max_ms', '<', 600, 'healthy 130-146 (old bar 300); two round trips: a gap of ~730 ms less ~180 buffered '
+        ('freeze_max_ms', '<', 600, 'healthy 126-146 (old bar 300); two round trips: a gap of ~730 ms less ~180 buffered '
                                     'and 100 extrapolated: ~450; freezing 1.35 s: 1350'),
         ('lag_ms_p95', '<', 700, 'healthy 419-424'),
         ('hb_gap_moving_max_ms', '<', 800, 'healthy 243-416; two round trips: ~730'),
