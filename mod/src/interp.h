@@ -18,6 +18,8 @@ typedef struct {
     int      head, count;     /* ring: s[(head + i) % SLOTS], oldest first */
     double   avg_gap_ms;      /* smoothed interval between snapshots */
     double   jitter_ms;       /* smoothed |gap - avg_gap| */
+    double   delay_ms;        /* render delay of the last sample (0: none yet) and when that was */
+    double   sampled_ms;
 } interp_t;
 
 typedef struct {
@@ -38,8 +40,9 @@ typedef struct {
 } interp_out_t;
 
 void interp_reset(interp_t *b);
-/* Add a snapshot received at t_ms. Starts a new path on relobj change or teleport. */
+/* Add a snapshot received at t_ms. Starts a new path on relobj change or teleport (the link's estimates stay). */
 void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s);
-/* State to display at local time now_ms. Returns 0 if the buffer is empty. */
-int  interp_sample(const interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_t *o);
+/* State to display at local time now_ms (never earlier than in the last call). Returns 0 if the buffer is empty. */
+int  interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_t *o);
+/* The delay the link needs now; interp_sample approaches it at 10 % of the elapsed time. */
 double interp_delay(const interp_t *b, const interp_cfg_t *c);

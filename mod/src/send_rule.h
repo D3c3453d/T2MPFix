@@ -16,7 +16,7 @@
  * ends, the rest state is sent again SEND_REST_REPEATS times, SEND_REST_REPEAT_MS apart. Stops no longer need that; it
  * still covers what nothing guarantees: a position that changes while the velocity is 0 (a teleport, a slide on a lift),
  * lost for good only with probability p^5 (p the loss rate). The spacing keeps them out of recv_fix's jitter estimate: interp_push() treats a receive gap over 3x the
- * send interval (150 ms) as idle and re-times it instead of averaging it in.
+ * send interval (150 ms) after a snapshot at rest as idle and re-times it instead of averaging it in.
  *
  * Such a repeat must carry the position. The send (0x554d40 -> 0x554ac0, Observed in the disassembly at
  * 0x554af3..0x554b37) picks the smallest message that describes the change: when the flags are unchanged and both the

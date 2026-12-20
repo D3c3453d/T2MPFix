@@ -90,6 +90,14 @@ static void test_extrapolation_cap(void)
     CHECK(o.mode == 2, "mode %d", o.mode);
     CHECK(fabsf(o.pos[0] - (3.0f + 1.5f)) < 1e-3f, "held at %.3f, want 4.5", o.pos[0]);
     CHECK(o.vel[0] == 0, "held avatar still has velocity");
+    static const struct { double ex; int mode; float x; } K[] = { { 99, 1, 4.485f }, { 101, 2, 4.5f } };
+    for (int k = 0; k < 2; k++) {
+        interp_reset(&b);
+        for (int i = 0; i < 5; i++) { snap_t s = mk(i * 50, (float)(i * 0.75), 0, 0, 15, 0, 0, 0); interp_push(&b, &CFG, &s); }
+        interp_sample(&b, &CFG, 200 + interp_delay(&b, &CFG) + K[k].ex, &o);
+        CHECK(o.mode == K[k].mode && fabsf(o.pos[0] - K[k].x) < 1e-3f && o.vel[0] == (k ? 0 : 15), "%.0f ms past the newest: mode %d x %.3f v %.1f",
+              K[k].ex, o.mode, o.pos[0], o.vel[0]);
+    }
 }
 
 /* Delay adapts to jitter but stays inside the configured bounds. */
@@ -103,8 +111,239 @@ static void test_delay_bounds(void)
     CHECK(d > 150, "delay %.1f does not cover 140 ms gaps", d);
 }
 
+/* A walker at 15 u/s over a link of 150+-75 ms with loss that keeps the order, 100 fps receiver: the avatar keeps moving
+ * and its displayed time never runs backwards. */
+static void test_loss_does_not_freeze(void)
+{
+    for (int loss = 0; loss <= 30; loss += 10) {
+        interp_t b; interp_reset(&b);
+        srand(7 + loss);
+        double at_ms[400], arrived = 0, last_x = 0, last_rt = -1e9, sum = 0;
+        int frozen = 0, frames = 0, n = 0, back = 0;
+        for (int i = 0; i < 400; i++) {                  /* -1: lost */
+            double a = i * 60 + 75 + rand() % 151;
+            if (a > arrived) arrived = a;
+            at_ms[i] = rand() % 100 < loss ? -1 : arrived;
+        }
+        for (double now = 0; now < 400 * 60; now += 10) {
+            int newest = -1;
+            for (; n < 400 && (at_ms[n] < 0 || at_ms[n] <= now); n++) if (at_ms[n] >= 0) newest = n;
+            if (newest >= 0) {
+                snap_t s = mk(now, newest * 0.9f, 0, 0, 15, 0, 0, 0);
+                interp_push(&b, &CFG, &s);
+            }
+            interp_out_t o;
+            if (!interp_sample(&b, &CFG, now, &o)) continue;
+            if (now - o.delay_ms < last_rt) back++;
+            last_rt = now - o.delay_ms;
+            if (now > 2000) { frames++; sum += o.delay_ms; frozen += o.pos[0] - last_x < 0.2 * 0.15; }
+            last_x = o.pos[0];
+        }
+        CHECK(frozen * 100 < frames * 2, "%d %% loss: %d of %d moving frames frozen", loss, frozen, frames);
+        CHECK(back == 0, "%d %% loss: displayed time ran backwards %d times", loss, back);
+        CHECK(sum / frames < 270, "%d %% loss: mean delay %.0f ms", loss, sum / frames);
+    }
+}
+
+/* `n` snapshots of a walker, `gap` ms apart, ending at t = 0, x = 0. */
+static void walk(interp_t *b, int n, double gap)
+{
+    interp_reset(b);
+    for (int i = 1 - n; i <= 0; i++) { snap_t s = mk(i * gap, (float)(i * gap * 0.015), 0, 0, 15, 0, 0, 0); interp_push(b, &CFG, &s); }
+}
+
+/* One lost heartbeat of a 25 fps sender (80 ms -> 160 ms), or several: crossed at an even speed, and the delay grows. */
+static void test_moving_gap(void)
+{
+    static const double gaps[] = { 160, 400, 1200 };
+    for (int g = 0; g < 3; g++) {
+        interp_t b; walk(&b, 20, 80);
+        double before = interp_delay(&b, &CFG), gap = gaps[g];
+        snap_t s = mk(gap, (float)(gap * 0.015), 0, 0, 15, 0, 0, 0);
+        interp_push(&b, &CFG, &s);
+        CHECK(interp_delay(&b, &CFG) > before + 10, "gap %.0f: delay %.1f -> %.1f", gap, before, interp_delay(&b, &CFG));
+        CHECK(interp_delay(&b, &CFG) < before + 90, "gap %.0f: delay %.1f -> %.1f", gap, before, interp_delay(&b, &CFG));
+        interp_out_t o;
+        interp_sample(&b, &CFG, gap / 2 + interp_delay(&b, &CFG), &o);
+        CHECK(o.mode == 0 && fabs(o.pos[0] - gap * 0.0075) < 1e-3, "gap %.0f: half way at %.3f", gap, o.pos[0]);
+    }
+}
+
+/* Standing: the rest repeats (300 ms apart) and the start after them are no jitter, at any gap above 150 ms; shorter
+ * gaps are measured. The avatar stands until one nominal interval before the new snapshot. */
+static void test_rest_gaps(void)
+{
+    static const struct { float vel; double gap; int idle; } K[] = {
+        { 0, 300, 1 }, { 0, 151, 1 }, { 0, 149, 0 }, { 0.04f, 300, 1 }, { 0.06f, 300, 0 } };
+    for (int k = 0; k < 5; k++) {
+        interp_t b; walk(&b, 20, 50);
+        snap_t stop = mk(50, 0.75f, 0, 0, 0, K[k].vel, 0, 0);
+        interp_push(&b, &CFG, &stop);
+        double avg = b.avg_gap_ms, jit = b.jitter_ms, t = 50 + K[k].gap;
+        snap_t s = mk(t, 1.5f, 0, 0, 15, 0, 0, 0);
+        interp_push(&b, &CFG, &s);
+        CHECK((b.avg_gap_ms == avg && b.jitter_ms == jit) == K[k].idle, "case %d: estimate %.1f/%.1f -> %.1f/%.1f", k, avg, jit,
+              b.avg_gap_ms, b.jitter_ms);
+        interp_out_t o;
+        interp_sample(&b, &CFG, t - 51 + interp_delay(&b, &CFG), &o);
+        CHECK((fabsf(o.pos[0] - 0.75f) < 1e-3f) == K[k].idle, "case %d: at %.3f 51 ms before the start", k, o.pos[0]);
+        interp_sample(&b, &CFG, t - 25 + interp_delay(&b, &CFG), &o);
+        if (K[k].idle) CHECK(fabsf(o.pos[0] - 1.125f) < 1e-3f, "case %d: at %.3f half way into the start", k, o.pos[0]);
+    }
+}
+
+/* Stopped while turning, then off again in a new direction: that was a stand, not a turn on the spot. */
+static void test_stop_in_a_turn(void)
+{
+    interp_t b; walk(&b, 20, 50);
+    snap_t stop = mk(50, 0.75f, 0, 0, 0, 0, 0, 2000), go = mk(300, 1.5f, 0, 0, 15, 0, 0, 5000);
+    interp_push(&b, &CFG, &stop);
+    double wanted = interp_delay(&b, &CFG);
+    interp_push(&b, &CFG, &go);
+    CHECK(interp_delay(&b, &CFG) == wanted, "delay %.1f -> %.1f", wanted, interp_delay(&b, &CFG));
+    interp_out_t o;
+    interp_sample(&b, &CFG, 240 + interp_delay(&b, &CFG), &o);
+    CHECK(fabsf(o.pos[0] - 0.75f) < 1e-4f && o.heading == 2000, "slid to %.3f, heading %u", o.pos[0], o.heading);
+}
+
+/* Everything along z: a faller is moving, a drop of 21 is a teleport, the path and the extrapolation go down; the heading
+ * is shown in every mode. */
+static void test_vertical_and_heading(void)
+{
+    interp_t b; interp_reset(&b);
+    interp_out_t o;
+    snap_t s0 = mk(0, 0, 0, 0, 0, 0, -10, 700), s1 = mk(200, 0, 0, -2, 0, 0, -10, 900);
+    interp_push(&b, &CFG, &s0);
+    interp_sample(&b, &CFG, 0, &o);
+    CHECK(o.mode == 3 && o.heading == 700, "single: mode %d heading %u", o.mode, o.heading);
+    interp_push(&b, &CFG, &s1);                          /* 200 ms, wants the maximum: 1.5 x 200 */
+    interp_sample(&b, &CFG, 1e4, &o);
+    CHECK(o.heading == 900 && fabsf(o.pos[2] + 3) < 1e-3f, "held: heading %u z %.2f", o.heading, o.pos[2]);
+    interp_reset(&b);
+    interp_push(&b, &CFG, &s0); interp_push(&b, &CFG, &s1);
+    interp_sample(&b, &CFG, 100 + interp_delay(&b, &CFG), &o);
+    CHECK(o.mode == 0 && fabsf(o.pos[2] + 1) < 1e-3f && o.heading == 800, "half way: mode %d z %.2f heading %u", o.mode, o.pos[2], o.heading);
+    snap_t far = mk(250, 0, 0, -23, 0, 0, 0, 0);
+    interp_push(&b, &CFG, &far);
+    CHECK(b.count == 1, "a drop of 21 is no teleport: %d", b.count);
+}
+
+/* A full ring at an idle gap takes two snapshots and drops the two oldest. */
+static void test_full_ring(void)
+{
+    interp_t b; walk(&b, 40, 50);
+    snap_t stop = mk(50, 0, 0, 0, 0, 0, 0, 0), go = mk(1050, 0.75f, 0, 0, 15, 0, 0, 0);
+    interp_push(&b, &CFG, &stop); interp_push(&b, &CFG, &go);
+    CHECK(b.count == INTERP_SLOTS, "count %d", b.count);
+    for (int i = 1; i < b.count; i++)
+        CHECK(b.s[(b.head + i) % INTERP_SLOTS].t_ms > b.s[(b.head + i - 1) % INTERP_SLOTS].t_ms, "slot %d out of order", i);
+    CHECK(b.s[b.head].t_ms == -28 * 50, "oldest %.0f", b.s[b.head].t_ms);
+}
+
+/* Turning on the spot: a gap in the turn is loss (even turn); the rest after it and the start of it are not. */
+static void test_turn_on_the_spot(void)
+{
+    static const struct { uint16_t before, last, next; int idle; } K[] = {
+        { 1000, 2000, 6000, 0 }, { 1000, 2000, 2000, 1 }, { 2000, 2000, 6000, 1 } };
+    for (int k = 0; k < 3; k++) {
+        interp_t b; interp_reset(&b);
+        for (int i = 0; i < 5; i++) {
+            snap_t s = mk(i * 50, 0, 0, 0, 0, 0, 0, i < 4 ? K[k].before : K[k].last);
+            interp_push(&b, &CFG, &s);
+        }
+        double avg = b.avg_gap_ms;
+        snap_t s = mk(400, 0, 0, 0, 0, 0, 0, K[k].next);
+        interp_push(&b, &CFG, &s);
+        CHECK((b.avg_gap_ms == avg) == K[k].idle, "turn case %d: avg gap %.1f -> %.1f", k, avg, b.avg_gap_ms);
+        interp_out_t o;
+        interp_sample(&b, &CFG, 300 + interp_delay(&b, &CFG), &o);
+        CHECK(o.heading == (K[k].idle ? K[k].last : 4000), "turn case %d: heading %u half way", k, o.heading);
+    }
+    /* the very first snapshot has none before it: taken as standing */
+    interp_t b; interp_reset(&b);
+    snap_t s0 = mk(0, 0, 0, 0, 0, 0, 0, 1000), s1 = mk(300, 0, 0, 0, 0, 0, 0, 3000);
+    interp_push(&b, &CFG, &s0); interp_push(&b, &CFG, &s1);
+    CHECK(b.avg_gap_ms == 0, "first gap measured: %.1f", b.avg_gap_ms);
+}
+
+/* Boarding a lift or a teleport starts a new path at the new place; the link's estimate stays. */
+static void test_new_path_keeps_the_estimate(void)
+{
+    for (int k = 0; k < 3; k++) {
+        interp_t b; walk(&b, 20, 120);
+        double before = interp_delay(&b, &CFG);
+        b.delay_ms = 100; b.sampled_ms = 0;
+        snap_t s = mk(50, k == 2 ? 19.9f : k ? 20.1f : 0.5f, 0, 0, 15, 0, 0, 0);
+        s.relobj = k ? 0 : 77;
+        interp_push(&b, &CFG, &s);
+        if (k == 2) { CHECK(b.count == 21, "19.9 units: taken as a teleport"); continue; }
+        CHECK(b.count == 1, "case %d: %d snapshots kept", k, b.count);
+        CHECK(interp_delay(&b, &CFG) == before && before > 170, "case %d: delay %.1f -> %.1f", k, before, interp_delay(&b, &CFG));
+        interp_out_t o;
+        interp_sample(&b, &CFG, 60, &o);
+        CHECK(o.delay_ms == 106, "case %d: delay in use %.1f", k, o.delay_ms);   /* it stays too: no step back in time */
+        CHECK(o.mode == 3 && o.pos[0] == s.pos[0] && o.relobj == s.relobj, "case %d: mode %d x %.2f relobj %d", k, o.mode, o.pos[0],
+              o.relobj);
+    }
+}
+
+/* The delay follows the link at 10 % of the elapsed time, both ways, and gets there. */
+static void test_delay_slew(void)
+{
+    interp_t b; walk(&b, 40, 50);
+    interp_out_t o;
+    interp_sample(&b, &CFG, 0, &o);
+    CHECK(fabs(o.delay_ms - 75) < 0.5, "first delay %.1f", o.delay_ms);
+    b.jitter_ms = 50;                                    /* wants 175 */
+    interp_sample(&b, &CFG, 100, &o);
+    CHECK(fabs(o.delay_ms - 85) < 0.5, "100 ms later %.1f", o.delay_ms);
+    interp_sample(&b, &CFG, 100, &o);
+    CHECK(fabs(o.delay_ms - 85) < 0.5, "same frame %.1f", o.delay_ms);
+    interp_sample(&b, &CFG, 2100, &o);
+    CHECK(fabs(o.delay_ms - 175) < 0.5, "2 s later %.1f", o.delay_ms);
+    b.jitter_ms = 0;
+    interp_sample(&b, &CFG, 2200, &o);
+    CHECK(fabs(o.delay_ms - 165) < 0.5, "down, 100 ms later %.1f", o.delay_ms);
+}
+
+/* The clamps, exactly: 20 ms gaps want 30 ms, 290 ms gaps 435. */
+static void test_delay_clamps(void)
+{
+    interp_t b; walk(&b, 20, 20);
+    CHECK(interp_delay(&b, &CFG) == 60, "lower clamp: %.1f", interp_delay(&b, &CFG));
+    walk(&b, 20, 290);
+    CHECK(interp_delay(&b, &CFG) == 300, "upper clamp: %.1f", interp_delay(&b, &CFG));
+}
+
+/* Two heartbeats in one frame: the newest counts, as one snapshot. */
+static void test_same_frame(void)
+{
+    interp_t b; walk(&b, 5, 50);
+    double avg = b.avg_gap_ms;
+    snap_t s = mk(0, 0.6f, 0, 0, 15, 0, 0, 0);
+    interp_push(&b, &CFG, &s);
+    interp_out_t o;
+    interp_sample(&b, &CFG, interp_delay(&b, &CFG), &o);
+    CHECK(b.count == 5 && b.avg_gap_ms == avg && o.pos[0] == 0.6f, "count %d, avg %.1f, x %.3f", b.count, b.avg_gap_ms, o.pos[0]);
+    s.vel[0] = 0;                                        /* and its velocity: a stop in the same frame */
+    interp_push(&b, &CFG, &s);
+    interp_sample(&b, &CFG, 1000, &o);
+    CHECK(o.pos[0] == 0.6f, "a stop in the same frame ran on to %.3f", o.pos[0]);
+}
+
 int main(void)
 {
+    test_loss_does_not_freeze();
+    test_moving_gap();
+    test_rest_gaps();
+    test_turn_on_the_spot();
+    test_stop_in_a_turn();
+    test_vertical_and_heading();
+    test_full_ring();
+    test_new_path_keeps_the_estimate();
+    test_delay_slew();
+    test_delay_clamps();
+    test_same_frame();
     test_steady_walk();
     test_idle_then_move();
     test_teleport_snaps();

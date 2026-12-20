@@ -13,12 +13,31 @@ static float dist3(const float *a, const float *b)
     return sqrtf(dx * dx + dy * dy + dz * dz);
 }
 
+#define REST_SPEED 0.05f   /* u/s: slower is standing (send_rule.h's threshold) */
+#define DELAY_SLEW 0.1     /* the delay changes by at most this share of the elapsed time */
+
+static int moving(const snap_t *s)
+{
+    const float zero[3] = { 0, 0, 0 };
+    return dist3(s->vel, zero) >= REST_SPEED;
+}
+
+/* Did the player stand still between `last` and the next snapshot `s`? Not if `last` moves, nor in the middle of a
+ * turn on the spot: at rest in `last` and the one before it, with a new heading in `last` and again in `s`. */
+static int stood(const interp_t *b, const snap_t *last, const snap_t *s)
+{
+    if (moving(last)) return 0;
+    if (s->heading == last->heading || b->count < 2) return 1;
+    const snap_t *prev = cat(b, b->count - 2);
+    return moving(prev) || prev->heading == last->heading;
+}
+
 void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s)
 {
     if (b->count > 0) {
         snap_t *last = at(b, b->count - 1);
         if (s->relobj != last->relobj || dist3(s->pos, last->pos) > c->snap_dist) {
-            interp_reset(b);                       /* teleport, respawn, platform change */
+            b->head = b->count = 0;                /* teleport, respawn, platform change: a new path on the same link */
         } else if (s->t_ms <= last->t_ms) {
             *last = *s;                            /* same frame: keep the newest */
             return;
@@ -26,17 +45,15 @@ void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s)
             double gap = s->t_ms - last->t_ms;
             /* After an idle gap, the old snapshot is where the player stood until they started
              * moving again, not a point on a slow straight line from it. Re-time it so the
-             * avatar starts moving about one nominal interval before the new snapshot. */
-            if (gap > 3 * c->nominal_gap_ms) {
+             * avatar starts moving about one nominal interval before the new snapshot. Says nothing about the link.
+             * A long gap while moving is loss or jitter: the path goes straight across it, and the delay grows. */
+            if (gap > 3 * c->nominal_gap_ms && stood(b, last, s)) {
                 snap_t hold = *last;
                 hold.t_ms = s->t_ms - c->nominal_gap_ms;
-                memset(hold.vel, 0, sizeof hold.vel);
-                if (hold.t_ms > last->t_ms) {
-                    if (b->count == INTERP_SLOTS) { b->head = (b->head + 1) % INTERP_SLOTS; b->count--; }
-                    *at(b, b->count++) = hold;
-                }
-                gap = c->nominal_gap_ms;
+                if (b->count == INTERP_SLOTS) { b->head = (b->head + 1) % INTERP_SLOTS; b->count--; }
+                *at(b, b->count++) = hold;
             } else {
+                if (gap > c->delay_max_ms) gap = c->delay_max_ms;   /* no delay covers more */
                 if (b->avg_gap_ms == 0) b->avg_gap_ms = gap;
                 double dev = fabs(gap - b->avg_gap_ms);
                 b->avg_gap_ms += (gap - b->avg_gap_ms) * 0.1;
@@ -63,10 +80,24 @@ static uint16_t lerp_heading(uint16_t a, uint16_t b, float t)
     return (uint16_t)(a + (int)lrintf(d * t));
 }
 
-int interp_sample(const interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_t *o)
+/* The delay to use now: interp_delay(), approached slowly, so that the displayed time never jumps or runs backwards. */
+static double slewed_delay(interp_t *b, const interp_cfg_t *c, double now_ms)
+{
+    double d = interp_delay(b, c);
+    if (b->delay_ms > 0) {
+        double step = (now_ms - b->sampled_ms) * DELAY_SLEW;
+        if (d > b->delay_ms + step) d = b->delay_ms + step;
+        if (d < b->delay_ms - step) d = b->delay_ms - step;
+    }
+    b->delay_ms = d;
+    b->sampled_ms = now_ms;
+    return d;
+}
+
+int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_t *o)
 {
     if (b->count == 0) return 0;
-    double delay = interp_delay(b, c);
+    double delay = slewed_delay(b, c, now_ms);
     double rt = now_ms - delay;
     const snap_t *first = cat(b, 0), *last = cat(b, b->count - 1);
     o->delay_ms = delay;
