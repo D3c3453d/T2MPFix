@@ -499,7 +499,7 @@ static void tel_remote_frame(int after)
             while (k < n_pre && pre[k].obj != obj) k++;
             if (k == n_pre) continue;                        /* new this frame */
             if (new_heartbeat(obj, FLD(rg, RG_SEQ, uint16_t), FLD(rg, RG_RECV_MS, uint32_t))) tel_heartbeat(rg, t);
-            steer_info_t si = { 0, -1, 0, 0.0 };
+            steer_info_t si = { 0, -1, 0, 0.0, 0 };
             tel_steer(rg, pre[k].flags, t, pre[k].pos, (float *)(rg + RG_PRED + HB_POS), &si);
         }
     }
@@ -519,7 +519,7 @@ static void __cdecl hk_steer(uint8_t *rg, float dt)
     float before[3] = { 0, 0, 0 };
     if (mp) memcpy(before, mp, 12);
 
-    steer_info_t si = { 0, -1, 0, 0.0 };
+    steer_info_t si = { 0, -1, 0, 0.0, 0 };
     if (ghost_steer_pre) ghost_steer_pre(rg, t, new_hb, &si);
     float *pred = (float *)(rg + RG_PRED + HB_POS);
     float target[3] = { pred[0], pred[1], pred[2] };

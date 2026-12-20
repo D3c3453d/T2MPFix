@@ -15,6 +15,8 @@ static float dist3(const float *a, const float *b)
 
 #define REST_SPEED 0.05f   /* u/s: slower is standing (send_rule.h's threshold) */
 #define DELAY_SLEW 0.1     /* the delay changes by at most this share of the elapsed time */
+#define FALL_SPEED 4.0f    /* u/s down: faster is a fall, which may end at any moment (a run down a 1:4 slope: 2.8) */
+#define STEP_MIN 0.01f     /* two snapshots closer than this show no direction */
 
 static int moving(const snap_t *s)
 {
@@ -94,6 +96,23 @@ static double slewed_delay(interp_t *b, const interp_cfg_t *c, double now_ms)
     return d;
 }
 
+/* The velocity to extrapolate with past `last`: the part of its velocity along the step from `prev`. The heartbeat's
+ * velocity is what the player's legs push, not where they go: along a wall it points into the wall. The step's height counts only if
+ * the velocity still goes that way (not after a landing). No step, a turn back or a fall (the floor is unknown): 0, the
+ * player stays where they last were. */
+static void extrap_vel(const snap_t *prev, const snap_t *last, float v[3])
+{
+    float d[3], dd = 0, dv = 0;
+    for (int k = 0; k < 3; k++) {
+        d[k] = last->pos[k] - prev->pos[k];
+        if (k == 2 && d[k] * last->vel[k] <= 0) d[k] = 0;
+        dd += d[k] * d[k];
+        dv += d[k] * last->vel[k];
+    }
+    int go = dd > STEP_MIN * STEP_MIN && dv > 0 && last->vel[2] >= -FALL_SPEED;
+    for (int k = 0; k < 3; k++) v[k] = go ? d[k] * dv / dd : 0;
+}
+
 int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_t *o)
 {
     if (b->count == 0) return 0;
@@ -102,6 +121,7 @@ int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_
     const snap_t *first = cat(b, 0), *last = cat(b, b->count - 1);
     o->delay_ms = delay;
     o->relobj = last->relobj;
+    o->reported = 1;
 
     if (b->count == 1 || rt <= first->t_ms) {
         const snap_t *s = b->count == 1 ? last : first;
@@ -115,11 +135,14 @@ int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_
         double ex = rt - last->t_ms;
         o->mode = 1;
         if (ex > c->max_extrap_ms) { ex = c->max_extrap_ms; o->mode = 2; }
+        float v[3];
+        extrap_vel(cat(b, b->count - 2), last, v);
         for (int k = 0; k < 3; k++) {
-            /* No gravity here: falling players send at full rate, and a gravity term is what
+            /* No gravity here: players in the air send at full rate, and a gravity term is what
              * sinks the stock prediction into floors. */
-            o->pos[k] = last->pos[k] + last->vel[k] * (float)(ex / 1000.0);
-            o->vel[k] = o->mode == 2 ? 0.0f : last->vel[k];
+            o->pos[k] = last->pos[k] + v[k] * (float)(ex / 1000.0);
+            o->vel[k] = o->mode == 2 ? 0.0f : v[k];
+            if (v[k] != 0) o->reported = 0;
         }
         o->heading = last->heading;
         return 1;

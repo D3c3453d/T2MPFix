@@ -20,7 +20,7 @@ extern const fix_t fix_send, fix_recv, fix_steer, fix_players, fix_damage;
 
 /* Extension points in main.c's ghost hooks. NULL = stock. send_fix and recv_fix set them; main.c owns
  * the hooks because QA needs the send decision (local player) with every fix off too. */
-typedef struct { int fixed, mode, fallback; double delay_ms; } steer_info_t;
+typedef struct { int fixed, mode, fallback; double delay_ms; int reported; } steer_info_t;
 extern int (*ghost_send_force)(uint8_t *lg, uint8_t *hb);   /* stock said no: 1 = send anyway */
 extern void (*ghost_steer_pre)(uint8_t *rg, double now, int new_hb, steer_info_t *si);  /* may rewrite RG pred */
 extern void (*ghost_steer_post)(uint8_t *rg, const float target[3], steer_info_t *si);

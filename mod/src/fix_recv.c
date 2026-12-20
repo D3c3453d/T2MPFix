@@ -84,18 +84,20 @@ static void pre(uint8_t *rg, double now, int new_hb, steer_info_t *si)
         si->fixed = 1;
         si->mode = o.mode;
         si->delay_ms = o.delay_ms;
+        si->reported = o.reported;
     }
 }
 
-/* If the engine's warp refused (the body doesn't fit), place the avatar unconditionally. */
+/* If the engine's warp refused (the avatar's body doesn't fit) a place the sender was at, place the avatar unconditionally
+ * (place_refused(), interp.h). */
 static void post(uint8_t *rg, const float target[3], steer_info_t *si)
 {
     int obj = FLD(rg, RG_OBJ, int);
     float *mp = model_pos(obj);
-    if (!si->fixed || !mp || FLD(rg, RG_RELOBJ, int32_t) != 0) return;
+    if (!si->fixed || !mp) return;
     float d[3] = { mp[0] - target[0], mp[1] - target[1], mp[2] - target[2] };
     int16_t *fac = obj_facing(obj);
-    if (len3(d) > 0.5f && fac) {
+    if (place_refused(si->reported, FLD(rg, RG_RELOBJ, int32_t), len3(d)) && fac) {
         int16_t keep[3] = { fac[0], fac[1], fac[2] };
         obj_pos_update(obj, target, keep);
         si->fallback = 1;

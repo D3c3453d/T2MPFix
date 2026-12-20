@@ -36,8 +36,18 @@ typedef struct {
     uint16_t heading;
     int32_t  relobj;
     double   delay_ms;        /* render delay used */
-    int      mode;            /* 0 interp, 1 extrapolated, 2 held, 3 single snapshot */
+    int      mode;            /* 0 interp, 1 past the newest (moving on or not), 2 held, 3 single snapshot */
+    int      reported;        /* pos is a snapshot or on the line between two; 0 = a guess past the newest */
 } interp_out_t;
+
+/* The engine's warp refuses a place where the avatar's body doesn't fit. Put it there anyway? The avatar's one sphere stays
+ * at standing height when the player crouches, so it fits in no crawlspace: yes if the sender was there. A guess may
+ * be inside a wall: no. On a lift (relobj) pos is relative: no. `miss` = how far the avatar is from pos after the warp. */
+#define PLACE_MISS 0.01f   /* a warp that worked leaves 0; a crawl moves 0.014 per frame at 100 fps */
+static inline int place_refused(int reported, int32_t relobj, float miss)
+{
+    return reported && relobj == 0 && miss > PLACE_MISS;
+}
 
 void interp_reset(interp_t *b);
 /* Add a snapshot received at t_ms. Starts a new path on relobj change or teleport (the link's estimates stay). */
