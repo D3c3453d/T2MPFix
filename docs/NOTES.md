@@ -98,7 +98,8 @@ it (see "Normal quit and DLL lifetime").
      16.3 heartbeats/s while moving vs 1.3/s stock.
    - `recv_fix` (`fix_recv.c`), only for senders whose sequence numbers show they run `send_fix` (≥ 11 sends/s,
      see "Sender classification by seq rate"): per remote player, buffer received states (receive time, pos, vel, heading) and show the
-     state at now − delay (delay = 1.5 × mean gap + 2 × jitter, clamped 60..300 ms; no gravity in extrapolation,
+     state at now − delay (delay = 1.5 × mean gap + 2 × jitter, clamped 60..300 ms, changing by at most 10 % of the elapsed time; a gap over 150 ms counts
+     as a stand only after a snapshot at rest; no gravity in extrapolation,
      capped 100 ms). The interpolated state is written into the ghost's prediction block and flag 0x200000 makes the
      stock steer code warp there. If the avatar is still more than 0.5 off after the steer (the warp refused, e.g.
      the body doesn't fit) and its position is not relative to a lift, `0x559c30` (ObjPosUpdate) places it anyway.
@@ -133,6 +134,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [Normal quit and DLL lifetime (2026-12-10, `d87924d3…`, refine item 8)](results/2026-12-10-normal-quit.md)
 - [Regress bars that can fail: analyzer window, new metrics, bars.py (2026-12-13, `d87924d3…`, refine item 1b)](results/2026-12-13-bars-that-can-fail.md)
 - [Verify what ran (setup, check_ran, netsim at work, crash dumps); baseline on the FM, lava, 8 players (2026-12-15, `d87924d3…`, refine item 2b)](results/2026-12-15-verify-what-ran.md)
+- [recv_fix no longer stutters on loss and jitter (2026-12-20, `d342b7b6…`, refine item 5b)](results/2026-12-20-recv-fix-loss-stutter.md)
 - [Forced stops, relobj changes and ends of turns go guaranteed; the offset band (2026-12-15, `d218d033…`, refine item 7b)](results/2026-12-15-guaranteed-forced-sends.md)
 - [A netsim that behaves like the game's transport; stock and fixed baselines under loss (2026-12-15, `bbd217a4…`, refine item 9a)](results/2026-12-15-realistic-netsim.md)
 
