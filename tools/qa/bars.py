@@ -63,11 +63,7 @@ REPORT_FIXED = [
                             'R.after; healthy 0.122-0.200)'),
 ]
 REPORT_NET = [
-    ('frozen_moving_pct', 'recv_fix freezes moving frames under loss until item 5b (healthy 1.12-1.52 / 12.22-14.86 % at '
-                          '60 / 150; localhost has a bar)'),
-    ('moving_held', 'held frames while the truth moves: the loss stutter of item 5b (healthy 0 / 0-24)'),
     ('moving_fallback', 'the placement fallback of item 5c (healthy 0 / 0-2)'),
-    ('moving_extrapolated', 'extrapolation under loss, item 5b (healthy 1-7 / 43-70 frames)'),
 ]
 
 def merged(*groups):
@@ -96,27 +92,37 @@ BARS = {
         ('moving_fallback', '==', 0, 'healthy 0'),
         ('frozen_moving_pct', '<', 1, 'healthy 0-0.04 % on localhost (the loss stutter of item 5b needs loss)')]),
     'fixed_net60': merged(COMMON, FIXED, SEND_FIX, NET, [
-        ('path_dev_max', '<', 0.5, 'healthy 0.064-0.300'),
+        ('path_dev_max', '<', 0.5, 'healthy 0.054-0.300'),
         ('lag_ms_p95', '<', 400, 'healthy 241-242'),
         ('speed_err_p95', '<', 4, 'healthy 2.39-2.60 (session 1: < 4)'),
         ('hb_gap_moving_max_ms', '<', 500, 'healthy 143-199'),
         ('heartbeats_per_s', '>=', 10, 'healthy 15.9-16.0'),
-        ('facing_err_max', '<', 10, 'healthy 4.0-5.7 deg'),
+        ('facing_err_max', '<', 10, 'healthy 3.8-6.4 deg'),
+        # the loss stutter (refine item 5b; before it, DLLs to d218d033: frozen 1.12-1.52 %)
+        ('frozen_moving_pct', '<', 0.8, 'healthy 0-0.16 %'),
+        ('moving_held', '<=', 10, 'healthy 0: the delay and the extrapolation cover one round trip'),
+        ('moving_extrapolated', '<=', 20, 'healthy 1-4 frames'),
         ('mode_lag_ms_max', '<', 400, 'healthy 97-223; two round trips: 60 + 30 + 2 x 120 + ~40 ms = 370')]),
     'fixed_net150': merged(COMMON, FIXED, SEND_FIX, NET, [
         # a gap of 400-530 ms behind a retransmitted heartbeat: recv_fix extrapolates 100 ms, then holds, and may overshoot
-        # a turn, a stop or a wall by 100 ms of the truth's speed (runs at 10 u/s, at most 15.4). Back to < 0.5 and 0
-        # frames (the bars until item 9a: healthy 0.136-0.309 on the old netsim) once items 5b and 5c are done.
-        ('path_dev_max', '<', 1.5, 'healthy 0.282-0.829; 100 ms at the fastest 15.4 u/s: 1.5'),
-        ('path_dev_p95', '<', 0.05, 'healthy 0.008-0.009: off the path only in such a gap; stock-like ~6'),
+        # a turn, a stop or a wall by 100 ms of the truth's speed (runs at 10 u/s, at most 15.4). Item 5b didn't change
+        # the extrapolation: these two bars stay wide until item 5c (then back to < 0.5 and 0 frames if it allows that).
+        ('path_dev_max', '<', 1.5, 'healthy 0.222-0.829; 100 ms at the fastest 15.4 u/s: 1.5'),
+        ('path_dev_p95', '<', 0.05, 'healthy 0.008-0.012: off the path only in such a gap; stock-like ~6'),
         ('frames_off_path_gt1', '<=', 40, 'healthy 0; one overshoot held through a gap of two round trips: ~40 frames'),
-        ('freeze_max_ms', '<', 600, 'healthy 126-146 (old bar 300); two round trips: a gap of ~730 ms less ~180 buffered '
-                                    'and 100 extrapolated: ~450; freezing 1.35 s: 1350'),
-        ('lag_ms_p95', '<', 700, 'healthy 419-424'),
+        ('freeze_max_ms', '<', 500, 'healthy 21-90 (before item 5b 126-146); two round trips: a gap of ~730 ms less ~200 '
+                                    'buffered and 100 extrapolated: ~430; freezing 1.35 s: 1350'),
+        # the loss stutter (refine item 5b; before it, DLLs to d218d033: frozen 12.2-14.9 %, 43-70 extrapolated, speed
+        # error 5.88-6.08). "Offline": item 5b's interp.c on the heartbeats two older runs received
+        ('frozen_moving_pct', '<', 3, 'healthy 0.20-0.43 %, offline <= 0.6; one gap of two round trips: 1 %'),
+        ('moving_held', '<=', 60, 'healthy 0-9, offline <= 17; one gap of two round trips: ~43 frames'),
+        ('moving_extrapolated', '<=', 40, 'healthy 11-25 frames, offline <= 30'),
+        ('speed_err_p95', '<', 5.5, 'healthy 4.69-4.85: the jitter of the receive times'),
+        ('lag_ms_p95', '<', 700, 'healthy 419-437'),
         ('hb_gap_moving_max_ms', '<', 800, 'healthy 243-416; two round trips: ~730'),
         ('heartbeats_per_s', '>=', 8, 'healthy 11.5-11.7 (16.6 sent, 10 % lost, the rest of the gap: two in one frame)'),
-        ('facing_err_max', '<', 15, 'healthy 5.9-9.1 deg'),
-        ('mode_lag_ms_max', '<', 1000, 'healthy 424-551; two round trips: 150 + 75 + 2 x 300 + ~40 ms = 865')]),
+        ('facing_err_max', '<', 15, 'healthy 5.5-9.1 deg'),
+        ('mode_lag_ms_max', '<', 1000, 'healthy 235-551; two round trips: 150 + 75 + 2 x 300 + ~40 ms = 865')]),
     'send_only': merged(COMMON, LOCAL_MODE, SEND_FIX, [
         ('heartbeats_per_s', '>=', 10, 'send_fix on the sender: healthy 16.6'),
         ('fixed_frames', '==', 0, 'stock steering on the receiver')]),
@@ -133,8 +139,7 @@ REPORT = {
     'stock': [], 'send_only': [], 'recv_only': [], 'steer_only': [], 'mixed': [],
     'fixed': REPORT_FIXED,
     'fixed_net60': REPORT_FIXED + REPORT_NET,
-    'fixed_net150': REPORT_FIXED + REPORT_NET + [
-        ('speed_err_p95', 'recv_fix stutters under loss until item 5b (healthy 5.94-6.08)')],
+    'fixed_net150': REPORT_FIXED + REPORT_NET,
 }
 
 
