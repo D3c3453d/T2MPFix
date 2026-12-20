@@ -101,11 +101,10 @@ it (see "Normal quit and DLL lifetime").
      state at now − delay (delay = 1.5 × mean gap + 2 × jitter, clamped 60..300 ms, changing by at most 10 % of the elapsed time; a gap over 150 ms counts
      as a stand only after a snapshot at rest; no gravity in extrapolation,
      capped 100 ms). The interpolated state is written into the ghost's prediction block and flag 0x200000 makes the
-     stock steer code warp there. If the avatar is still more than 0.5 off after the steer (the warp refused, e.g.
-     the body doesn't fit) and its position is not relative to a lift, `0x559c30` (ObjPosUpdate) places it anyway.
-     That happens: it made the two worst fixed walker frames (0.683, 0.653 under netsim loss) by placing the avatar
-     into a wall the sender was sliding along on an extrapolated frame, and in the one test-FM run through the crawlspace
-     it moved the crouched avatar in hops of ~0.5.
+     stock steer code warp there. Past the newest state the avatar goes on along the last step, not along the heartbeat's
+     velocity (along a wall that points into it), and not while falling. If the warp refused (the avatar's body doesn't fit: its one
+     sphere stays at standing height when the player crouches) a place the sender reported, not relative to a lift, `0x559c30`
+     (ObjPosUpdate) places it there on every such frame; a guess is never placed. See "recv_fix places avatars where the sender was".
    - Alone: `send_fix` gives receivers ~16 heartbeats/s, but their stock steering still sticks on the same geometry
      (path_dev no better than stock); `recv_fix` does nothing until a sender runs `send_fix`. Both pinned by
      `regress.sh` (send_only, recv_only).
@@ -135,6 +134,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [Regress bars that can fail: analyzer window, new metrics, bars.py (2026-12-13, `d87924d3…`, refine item 1b)](results/2026-12-13-bars-that-can-fail.md)
 - [Verify what ran (setup, check_ran, netsim at work, crash dumps); baseline on the FM, lava, 8 players (2026-12-15, `d87924d3…`, refine item 2b)](results/2026-12-15-verify-what-ran.md)
 - [recv_fix no longer stutters on loss and jitter (2026-12-20, `d342b7b6…`, refine item 5b)](results/2026-12-20-recv-fix-loss-stutter.md)
+- [recv_fix places avatars where the sender was, and no longer guesses into walls (2026-12-20, `494c8be5…`, refine item 5ca)](results/2026-12-20-placement-fallback.md)
 - [Forced stops, relobj changes and ends of turns go guaranteed; the offset band (2026-12-15, `d218d033…`, refine item 7b)](results/2026-12-15-guaranteed-forced-sends.md)
 - [A netsim that behaves like the game's transport; stock and fixed baselines under loss (2026-12-15, `bbd217a4…`, refine item 9a)](results/2026-12-15-realistic-netsim.md)
 
