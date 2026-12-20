@@ -16,6 +16,8 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                (see offset_warning). Measured on R.after, which the receiver reads right after recv_fix
                wrote the position; path_dev_before_p95/max is the same on R.before, one engine frame later
                (which of the two the player sees is Unknown; report it, bar on R.after).
+               path_dev_max_no_jump is the largest outside the windows marked "jump" (the whole run's without marks):
+               under loss a jump inside a heartbeat gap is crossed straight (refine item 5cb), the rest must stay on the path.
   path_len_ratio  the avatar's path length (R.after, steps over TELEPORT left out: jumps count those) over the
                sender's (sender_travelled): a shaking avatar is on its path but travels too far; None under 1 unit.
   lag_err      distance to where the player really was at the same moment (lag included).
@@ -949,6 +951,10 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
         of = {lab: [(a, b) for l2, a, b in spans if l2 == lab] for lab in labels}
         out['windows'] = {lab: summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, of[lab], lift, facing)
                           | net(in_spans(of[lab])) for lab in labels}
+    if 'path_dev_max' in out:
+        rest = [w.get('path_dev_max') for lab, w in out.get('windows', {}).items() if lab != 'jump']
+        rest = [x for x in rest if x is not None]
+        out['path_dev_max_no_jump'] = max(rest) if rest else out['path_dev_max']
     return out
 
 

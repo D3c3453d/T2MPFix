@@ -112,6 +112,12 @@ wf = analyze(sm, receiver(floating))
 check(sorted(wf.get('windows', {})) == ['a', 'b'], f"windows: {sorted(wf.get('windows', {}))}")
 check(wf['windows']['a']['path_dev_max'] < 0.05 and wf['windows']['b']['path_dev_max'] > 3.5, f"window split: {wf['windows']}")
 check(near(wf['windows']['a']['seconds'], 3.0, 0.05) and near(wf['windows']['b']['seconds'], 3.0, 0.1), f"window seconds: {wf['windows']}")
+open(sm + '.jump', 'w').write(open(sm).read().replace('mark b', 'mark jump'))
+wj = analyze(sm + '.jump', receiver(floating))
+check(sorted(wj['windows']) == ['a', 'jump'] and wj['path_dev_max'] > 3.5 and wj['path_dev_max_no_jump'] == wj['windows']['a']['path_dev_max'],
+      f"no_jump leaves the jump windows out: {wj['path_dev_max']} {wj['path_dev_max_no_jump']}")
+check(wf['path_dev_max_no_jump'] > 3.5 and good['path_dev_max_no_jump'] == good['path_dev_max'],
+      f"no_jump without a jump window, without marks: {wf['path_dev_max_no_jump']} {good['path_dev_max_no_jump']}")
 wa = analyze(sm, receiver(floating), windows=['a'])
 check(wa['window'] == ['a'] and wa['path_dev_max'] < 0.05 and near(wa['seconds'], 3.0, 0.05), f"--window a: {wa}")
 check('error' in analyze(sm, receiver(floating), windows=['zzz']), "unknown window not an error")

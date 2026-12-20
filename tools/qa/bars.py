@@ -62,9 +62,8 @@ REPORT_FIXED = [
     ('path_dev_before_max', 'R.before, one engine frame after R.after: which one the player sees is Unknown (bars on '
                             'R.after; healthy 0.122-0.200)'),
 ]
-REPORT_NET = [
-    ('moving_fallback', 'the placement fallback of item 5c (healthy 0 / 0-2)'),
-]
+NO_FALLBACK = [('moving_fallback', '==', 0, 'healthy 0: the walker fits everywhere it walks, so recv_fix never has to place it; before '
+                                            'item 5ca 0-2 at 10 % loss, each into a wall')]
 
 def merged(*groups):
     """The bars of the groups in order; a later bar on the same metric replaces an earlier one (a scenario's own,
@@ -91,7 +90,7 @@ BARS = {
         ('moving_interpolated', 'eq', 'moving_frames', 'healthy: every moving frame interpolated on localhost'),
         ('moving_fallback', '==', 0, 'healthy 0'),
         ('frozen_moving_pct', '<', 1, 'healthy 0-0.04 % on localhost (the loss stutter of item 5b needs loss)')]),
-    'fixed_net60': merged(COMMON, FIXED, SEND_FIX, NET, [
+    'fixed_net60': merged(COMMON, FIXED, SEND_FIX, NET, NO_FALLBACK, [
         ('path_dev_max', '<', 0.5, 'healthy 0.054-0.300'),
         ('lag_ms_p95', '<', 400, 'healthy 241-242'),
         ('speed_err_p95', '<', 4, 'healthy 2.39-2.60 (session 1: < 4)'),
@@ -103,13 +102,15 @@ BARS = {
         ('moving_held', '<=', 10, 'healthy 0: the delay and the extrapolation cover one round trip'),
         ('moving_extrapolated', '<=', 20, 'healthy 1-4 frames'),
         ('mode_lag_ms_max', '<', 400, 'healthy 97-223; two round trips: 60 + 30 + 2 x 120 + ~40 ms = 370')]),
-    'fixed_net150': merged(COMMON, FIXED, SEND_FIX, NET, [
-        # a gap of 400-530 ms behind a retransmitted heartbeat: recv_fix extrapolates 100 ms, then holds, and may overshoot
-        # a turn, a stop or a wall by 100 ms of the truth's speed (runs at 10 u/s, at most 15.4). Item 5b didn't change
-        # the extrapolation: these two bars stay wide until item 5c (then back to < 0.5 and 0 frames if it allows that).
-        ('path_dev_max', '<', 1.5, 'healthy 0.222-0.829; 100 ms at the fastest 15.4 u/s: 1.5'),
+    'fixed_net150': merged(COMMON, FIXED, SEND_FIX, NET, NO_FALLBACK, [
+        # a gap of 400-690 ms behind a retransmitted heartbeat: recv_fix extrapolates 100 ms along the last step, then holds.
+        # A jump inside the gap is crossed straight, up to ~1.3 off its arc: the two bars that see jumps stay wide until
+        # item 5cb (then back to < 0.5 and 0 frames).
+        ('path_dev_max_no_jump', '<', 0.5, 'healthy <= 0.31, at 20 % loss <= 0.24; before item 5ca 0.67-0.75 in 6 of 10 runs (guesses '
+                                           'and placements into walls)'),
+        ('path_dev_max', '<', 1.5, 'healthy 0.10-0.48; a whole jump in a gap of 690 ms (20 % loss): 1.27, 1.31'),
         ('path_dev_p95', '<', 0.05, 'healthy 0.008-0.012: off the path only in such a gap; stock-like ~6'),
-        ('frames_off_path_gt1', '<=', 40, 'healthy 0; one overshoot held through a gap of two round trips: ~40 frames'),
+        ('frames_off_path_gt1', '<=', 20, 'healthy 0; a whole jump in a gap of 690 ms (20 % loss): 8, 10'),
         ('freeze_max_ms', '<', 500, 'healthy 21-90 (before item 5b 126-146); two round trips: a gap of ~730 ms less ~200 '
                                     'buffered and 100 extrapolated: ~430; freezing 1.35 s: 1350'),
         # the loss stutter (refine item 5b; before it, DLLs to d218d033: frozen 12.2-14.9 %, 43-70 extrapolated, speed
@@ -138,8 +139,8 @@ BARS = {
 REPORT = {
     'stock': [], 'send_only': [], 'recv_only': [], 'steer_only': [], 'mixed': [],
     'fixed': REPORT_FIXED,
-    'fixed_net60': REPORT_FIXED + REPORT_NET,
-    'fixed_net150': REPORT_FIXED + REPORT_NET,
+    'fixed_net60': REPORT_FIXED,
+    'fixed_net150': REPORT_FIXED,
 }
 
 
