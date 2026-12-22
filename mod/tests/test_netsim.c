@@ -229,8 +229,272 @@ static void test_seeds(void)
         }
 }
 
+/* ---------- outages (refine item 9b) ---------- */
+
+static net_cfg_t with(net_cfg_t base, int kind)
+{
+    if (kind & NET_BURST) { base.burst_good_ms = 3000; base.burst_bad_ms = 300; base.burst_loss_pct = 80; }
+    if (kind & NET_STALL) { base.stall_every_ms = 7000; base.stall_min_ms = 500; base.stall_max_ms = 2000; }
+    if (kind & NET_BLACKOUT) { base.blackout_every_ms = 25000; base.blackout_ms = 5000; }
+    return base;
+}
+
+static void test_outage_config(void)
+{
+    net_cfg_t zero = { .seed = 1 }, half;
+    CHECK(net_on(&(net_cfg_t){ .burst_good_ms = 1, .burst_bad_ms = 1, .burst_loss_pct = 1 }), "bursts alone impair");
+    CHECK(net_on(&(net_cfg_t){ .stall_every_ms = 1, .stall_max_ms = 1 }), "stalls alone");
+    CHECK(net_on(&(net_cfg_t){ .blackout_every_ms = 1, .blackout_ms = 1 }), "blackouts alone");
+    half = zero; half.burst_good_ms = half.burst_bad_ms = 9; CHECK(!net_on(&half), "bursts without loss");
+    half = zero; half.burst_good_ms = half.burst_loss_pct = 9; CHECK(!net_on(&half), "bursts without length");
+    half = zero; half.burst_bad_ms = half.burst_loss_pct = 9; CHECK(!net_on(&half), "bursts without a good spell");
+    half = zero; half.stall_every_ms = 9; CHECK(!net_on(&half), "a stall's period alone");
+    half = zero; half.stall_every_ms = half.stall_min_ms = 9; CHECK(!net_on(&half), "stalls without length");
+    half = zero; half.stall_min_ms = half.stall_max_ms = 9; CHECK(!net_on(&half), "stalls without a period");
+    half = zero; half.blackout_every_ms = 9; CHECK(!net_on(&half), "blackouts without length");
+    half = zero; half.blackout_ms = 9; CHECK(!net_on(&half), "blackouts without a period");
+
+    char s[256];
+    net_cfg_t c = { 150, 75, 10, 7, 0 };
+    net_describe(&c, s, sizeof s);
+    CHECK(!strcmp(s, "delay 150 ms, jitter +-75 ms, loss 10%, seed 7, in order"), "%s", s);
+    c = with(c, NET_BURST | NET_STALL | NET_BLACKOUT);
+    c.reorder = 1;
+    net_describe(&c, s, sizeof s);
+    CHECK(!strcmp(s, "delay 150 ms, jitter +-75 ms, loss 10%, seed 7, REORDERED (stress), burst 3000/300 ms 80%, "
+                     "stall every 7000 ms 500..2000 ms, blackout every 25000 ms 5000 ms"), "%s", s);
+}
+
+static void test_burst(void)
+{
+    net_cfg_t c = with((net_cfg_t){ 60, 0, 2, 1, 1 }, NET_BURST);
+    double due;
+    int r, in = 0, lost_in = 0, lost_out = 0, n = 0, starts = 0, was = 0;
+    fresh(1);
+    CHECK(!net_in_burst(&q, &c, 5) && !q.bursts, "no message yet: no bursts");
+    for (double t = 1000; t < 4e6; t += 10, n++) {     /* 66 min, one message per 10 ms */
+        int lost = !net_schedule(&q, &c, t, 5, 0, &due, &r), b = net_in_burst(&q, &c, t);
+        CHECK(q.bursts >= 1 && q.bursts <= 3, "old bursts are forgotten: %d", q.bursts);
+        in += b; starts += b && !was; was = b;
+        if (b) lost_in += lost; else lost_out += lost;
+    }
+    CHECK(starts > 1000 && starts < 1400, "one burst per 3.3 s: %d in 4000 s", starts);
+    CHECK(in * 10.0 / starts > 260 && in * 10.0 / starts < 340, "300 ms on average: %g", in * 10.0 / starts);
+    CHECK(lost_in * 100.0 / in > 78 && lost_in * 100.0 / in < 82, "80 %% lost in a burst: %g", lost_in * 100.0 / in);
+    CHECK(lost_out * 100.0 / (n - in) > 1.8 && lost_out * 100.0 / (n - in) < 2.2, "2 %% outside: %g", lost_out * 100.0 / (n - in));
+
+    /* exponential: about 37 % of the spells are longer than their mean; the same bursts whatever the traffic */
+    static double at[2][300];
+    int longer = 0;
+    for (int run = 0; run < 2; run++) {
+        int k = 0;
+        double begin = 0;
+        fresh(run ? 77 : 1);        /* another message stream, the same net_seed */
+        was = 0;
+        for (double t = 1000; k < 300; t += 1) {
+            if (t == 1000 || (run ? (int)t % 16 == 0 : (int)t % 700 == 0)) net_schedule(&q, &c, t, 5, 0, &due, &r);
+            int b = net_in_burst(&q, &c, t);
+            if (b && !was) { at[run][k++] = t; begin = t; }
+            if (!b && was && !run) longer += t - begin > 300;
+            was = b;
+        }
+    }
+    CHECK(longer > 80 && longer < 140, "exponential lengths: %d of 299 longer than the mean", longer);
+    for (int i = 0; i < 300; i++) CHECK(at[0][i] == at[1][i], "burst %d at %g and %g", i, at[0][i], at[1][i]);
+    net_cfg_t other = c;
+    other.seed = 1001;
+    fresh(1);
+    net_schedule(&q, &other, 1000, 5, 0, &due, &r);
+    net_in_burst(&q, &other, 1000);
+    CHECK(q.burst[0].start != at[0][0] && fabs(q.burst[0].start - at[0][0]) > 1, "another lane, other bursts");
+
+    /* a retransmission meets the burst or the good link of its own time */
+    net_cfg_t hard = { .delay_ms = 100, .seed = 1, .burst_good_ms = 1000, .burst_bad_ms = 1000, .burst_loss_pct = 100 };
+    int tried = 0;
+    fresh(1);
+    for (double t = 0; t < 1e5; t += 7) {
+        CHECK(net_schedule(&q, &hard, t, 5, 1, &due, &r) == 1, "guaranteed");
+        double s = t;
+        int want = 0;
+        while (want < NET_RETRIES && net_in_burst(&q, &hard, s)) { s += 200; want++; }
+        CHECK(r == want && fabs(due - (t + 100 + 200.0 * want)) < 1e-6, "at %g: %d retries, want %d", t, r, want);
+        tried += want > 0;
+    }
+    CHECK(tried > 2000, "%d", tried);
+    /* far ahead: the plan is bounded, what lies beyond counts as good */
+    fresh(1);
+    net_schedule(&q, &hard, 0, 5, 0, &due, &r);
+    CHECK(!net_in_burst(&q, &hard, 1e9) && q.bursts == NET_BURSTS, "%d planned", q.bursts);
+}
+
+static void test_blackout(void)
+{
+    net_cfg_t c = with((net_cfg_t){ 60, 0, 0, 1, 0 }, NET_BLACKOUT);
+    double due;
+    int r;
+    fresh(1);
+    CHECK(net_blackout_end(&q, &c, 26000) == 0, "no message yet");
+    net_schedule(&q, &c, 1000, 5, 0, &due, &r);         /* t0 = 1000: dark in 26000..31000, 51000..56000, ... */
+    CHECK(net_blackout_end(&q, &c, 1000) == 0 && net_blackout_end(&q, &c, 5999) == 0, "not at the start");
+    CHECK(net_blackout_end(&q, &c, 25999.9) == 0 && net_blackout_end(&q, &c, 26000) == 31000, "from one period on");
+    CHECK(net_blackout_end(&q, &c, 30999.9) == 31000 && net_blackout_end(&q, &c, 31000) == 0, "5 s");
+    CHECK(net_blackout_end(&q, &c, 51000) == 56000 && net_blackout_end(&q, &c, 1000 + 40 * 25000.0) == 1000 + 40 * 25000.0 + 5000, "again");
+    CHECK(net_schedule(&q, &c, 25999, 5, 0, &due, &r) == 1 && due == 26059, "sent just before: arrives, %g", due);
+    CHECK(net_schedule(&q, &c, 26000, 5, 0, &due, &r) == 0 && net_schedule(&q, &c, 30999, 5, 0, &due, &r) == 0, "lost");
+    CHECK(net_schedule(&q, &c, 31000, 5, 0, &due, &r) == 1 && due == 31060, "back");
+    CHECK(net_schedule(&q, &c, 26001, 6, 1, &due, &r) == 1, "guaranteed");
+    CHECK(r == 42 && due == 26001 + 42 * 120 + 60, "the first round trip after the end: %d, %g", r, due);
+    CHECK(net_schedule(&q, &c, 26200, 6, 1, &due, &r) == 1 && r == 40 && due == 26200 + 40 * 120 + 60, "exactly at the end is out: %d %g", r, due);
+    net_cfg_t bare = with((net_cfg_t){ .seed = 1 }, NET_BLACKOUT);
+    CHECK(net_schedule(&q, &bare, 27000, 7, 1, &due, &r) == 1 && due == 31000 && r == 1, "without delay: when it ends, %g", due);
+    /* after a blackout the base loss still counts, with all its retransmissions */
+    net_cfg_t worst = c;
+    worst.loss_pct = 100;
+    CHECK(net_schedule(&q, &worst, 26200, 8, 1, &due, &r) == 1 && r == 40 + NET_RETRIES, "%d", r);
+}
+
+static void test_stall(void)
+{
+    net_cfg_t c = with((net_cfg_t){ 60, 30, 0, 1, 0 }, NET_STALL);
+    double due, lo = 1e9, hi = 0;
+    int r, kinds = 0;
+    fresh(1);
+    CHECK(net_stall_end(&q, &c, 8000) == 0, "no message yet");
+    net_schedule(&q, &c, 1000, 5, 0, &due, &r);
+    CHECK(net_stall_end(&q, &c, 1000) == 0 && net_stall_end(&q, &c, 7999.9) == 0, "the first after one period");
+    double prev = 0;
+    for (int k = 1; k <= 2000; k++) {
+        double start = 1000 + 7000.0 * k, end = net_stall_end(&q, &c, start), len = end - start;
+        CHECK(end > 0 && net_stall_end(&q, &c, end - 0.1) == end && net_stall_end(&q, &c, end) == 0, "stall %d", k);
+        if (len < lo) lo = len;
+        if (len > hi) hi = len;
+        kinds += len != prev;
+        prev = len;
+    }
+    CHECK(lo >= 500 && lo < 510 && hi <= 2000 && hi > 1990 && kinds > 1900, "500..2000 ms: %g..%g, %d", lo, hi, kinds);
+    net_cfg_t one = c, other = c;
+    one.stall_min_ms = one.stall_max_ms = 800;
+    other.seed = 1001;
+    CHECK(net_stall_end(&q, &one, 8000) == 8800, "a fixed length");
+    CHECK(net_stall_end(&q, &other, 8000) != net_stall_end(&q, &c, 8000), "another lane, another length");
+
+    /* everything due in the stall comes at its end, in arrival order, all ghosts; nothing is lost, the rest is on time */
+    fresh(1);
+    send1(&c, 1000, 5, 0, NET_TERSE);
+    double end = net_stall_end(&q, &c, 8000);
+    int seq = 1, held = 0;
+    for (double t = 7800; t < end + 200; t += 10, seq++) CHECK(send1(&c, t, 5 + seq % 2, seq, NET_TERSE), "lost");
+    for (int i = 1; i < q.n; i++) {
+        double d = q.m[i].due;
+        CHECK(!(d >= 8000 && d < end), "delivered in the stall: %g", d);
+        held += d == end;
+        CHECK(d == end || d - q.m[i].arrived <= 90, "held outside a stall: %g", d);
+    }
+    CHECK(held > 45, "held: %d", held);
+    net_msg_t out;
+    int n = 0, last = -1, i;
+    while ((i = net_next(&q, end - 0.01)) >= 0) net_take(&q, i, &out);
+    while ((i = net_next(&q, end)) >= 0) { net_take(&q, i, &out); n++; CHECK(out.seq > last, "order"); last = out.seq; }
+    CHECK(n == held, "all at once: %d of %d", n, held);
+}
+
+static void test_outage_state(void)
+{
+    net_cfg_t c = with((net_cfg_t){ 60, 30, 2, 1, 0 }, NET_BURST | NET_STALL | NET_BLACKOUT), none = { 60, 30, 2, 1, 0 };
+    double due;
+    int r, seen = 0;
+    fresh(1);
+    CHECK(net_outage(&q, &c, 1e5) == 0, "no message yet");
+    net_schedule(&q, &c, 0, 5, 0, &due, &r);
+    for (double t = 0; t < 60000; t += 5) {
+        int o = net_outage(&q, &c, t);
+        CHECK(o == ((net_in_burst(&q, &c, t) ? NET_BURST : 0) + (net_stall_end(&q, &c, t) > 0 ? NET_STALL : 0) +
+                    (net_blackout_end(&q, &c, t) > 0 ? NET_BLACKOUT : 0)), "at %g: %d", t, o);
+        seen |= o;
+        CHECK(net_outage(&q, &none, t) == 0, "none asked for");
+    }
+    CHECK(seen == 7, "all three seen: %d", seen);
+}
+
+/* From the review of refine item 9b: edges, long pauses, and the random sequence from before the outages. */
+static void test_outage_edges(void)
+{
+    static const double before[] = { 1544, 1162, 1057, 1039, 1044, 1181, 1047, 1057 };    /* netsim.h of item 9a */
+    double due;
+    int r;
+    net_cfg_t g = { 60, 30, 50, 1, 1 };
+    fresh(1);
+    for (int i = 0; i < 8; i++)
+        CHECK(net_schedule(&q, &g, 1000, 5, 1, &due, &r) == 1 && due == before[i], "without outages as before, %d: %g", i, due);
+
+    net_cfg_t c = with((net_cfg_t){ 60, 0, 0, 1, 0 }, NET_BURST);
+    fresh(1);
+    net_schedule(&q, &c, 1000, 5, 0, &due, &r);
+    uint32_t own = net_seed_state(c.seed);
+    CHECK(fabs(q.burst[0].start - (1000 - 3000 * log((net_step(&own) + 1.0) / 4294967296.0))) > 1e-6, "the bursts have their own stream");
+    CHECK(net_in_burst(&q, &c, q.burst[0].start) && !net_in_burst(&q, &c, q.burst[0].end), "its start is in, its end is out");
+    net_cfg_t sh = { .delay_ms = 400, .seed = 1, .burst_good_ms = 100, .burst_bad_ms = 20, .burst_loss_pct = 80 };
+    fresh(1);
+    net_schedule(&q, &sh, 0, 5, 0, &due, &r);
+    net_in_burst(&q, &sh, 2.0 * sh.delay_ms * NET_RETRIES);
+    CHECK(q.burst_end > 2.0 * sh.delay_ms * NET_RETRIES, "planned to the last retransmission: %g", q.burst_end);
+    /* half an hour without a message or a frame: the same bursts as for a busy link */
+    static net_queue_t busy;
+    int in = 0;
+    fresh(1);
+    net_schedule(&q, &c, 0, 5, 0, &due, &r);
+    busy = q;
+    for (double t = 0; t < 1.8e7; t += 100) {
+        int b = net_outage(&busy, &c, t);
+        if ((long)t % 1800000 >= 3000) continue;
+        CHECK(net_outage(&q, &c, t) == b, "after a pause, at %g", t);
+        in += b;
+    }
+    CHECK(in > 5, "bursts compared: %d", in);
+
+    net_cfg_t s = with((net_cfg_t){ 0, 500, 0, 1, 0 }, NET_STALL), s3 = s, bad = s;
+    s3.seed = s.seed ^ 3;
+    fresh(1);
+    net_schedule(&q, &s, 0, 5, 0, &due, &r);
+    CHECK(net_stall_end(&q, &s, 7000) - 7000 != net_stall_end(&q, &s3, 14000) - 14000, "seeds share no lengths");
+    for (int i = 0; i < 100; i++)
+        CHECK(net_schedule(&q, &s, 7000 + i, 5, 0, &due, &r) == 1 && due >= net_stall_end(&q, &s, 7000), "jitter > delay, due in the stall: %g", due);
+    bad.stall_max_ms = bad.stall_min_ms - 1;
+    CHECK(!net_on(&(net_cfg_t){ .stall_every_ms = 9, .stall_min_ms = 6, .stall_max_ms = 5 }) && net_stall_end(&q, &bad, 7000) == 0, "MAX < MIN: off");
+
+    net_cfg_t b = with((net_cfg_t){ 60, 0, 30, 1, 1 }, NET_BLACKOUT), p = { 60, 0, 30, 1, 1 };
+    fresh(1);
+    busy = q;
+    for (double t = 0; t < 60000; t += 50) {
+        int x = net_schedule(&q, &b, t, 5, 0, &due, &r), y = net_schedule(&busy, &p, t, 5, 0, &due, &r);
+        CHECK(x == y || net_blackout_end(&q, &b, t) > 0, "outside a blackout the losses are those without it, at %g", t);
+    }
+    /* each repeat meets the next blackout (lanes.py refuses such settings): it ends all the same */
+    net_cfg_t trap = { .delay_ms = 50, .seed = 1, .blackout_every_ms = 100, .blackout_ms = 60 }, dark = trap;
+    dark.blackout_ms = 100;
+    fresh(1);
+    net_schedule(&q, &trap, 0, 5, 1, &due, &r);
+    CHECK(net_schedule(&q, &trap, 110, 5, 1, &due, &r) == 1 && r >= NET_REPEATS, "%d", r);
+    CHECK(net_schedule(&q, &dark, 120, 6, 1, &due, &r) == 1 && r >= NET_REPEATS, "%d", r);
+    /* the longest blackout lanes.py takes, with the shortest round trip, is waited out in full */
+    net_cfg_t slow = { .delay_ms = 1, .seed = 1, .blackout_every_ms = 60000, .blackout_ms = 30000 }, endless = slow;
+    endless.blackout_every_ms = 10000000;
+    endless.blackout_ms = 9999000;
+    fresh(1);
+    net_schedule(&q, &slow, 0, 5, 0, &due, &r);
+    CHECK(net_schedule(&q, &slow, 60000, 5, 1, &due, &r) == 1 && r == 15000 && due == 90001, "%d repeats, %g", r, due);
+    net_schedule(&q, &endless, 10000000, 6, 1, &due, &r);
+    CHECK(r >= NET_REPEATS && r <= NET_REPEATS + 1, "%d", r);
+}
+
 int main(void)
 {
+    test_outage_edges();
+    test_outage_config();
+    test_burst();
+    test_blackout();
+    test_stall();
+    test_outage_state();
     test_kinds();
     test_on();
     test_delay_and_jitter();

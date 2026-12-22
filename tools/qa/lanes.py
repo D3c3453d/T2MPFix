@@ -121,12 +121,15 @@ def fm_sha256(d):
 
 
 def read_ini(path):
+    return read_ini_text(open(path, errors='replace').read()) if os.path.exists(path) else {}
+
+
+def read_ini_text(text):
     out = {}
-    if os.path.exists(path):
-        for line in open(path, errors='replace'):
-            k, eq, v = line.strip().partition('=')
-            if eq and not k.startswith(('[', ';')):
-                out[k.strip()] = v.strip()
+    for line in text.splitlines():
+        k, eq, v = line.strip().partition('=')
+        if eq and not k.startswith(('[', ';')):
+            out[k.strip()] = v.strip()
     return out
 
 
@@ -169,6 +172,7 @@ def lane_info(lane):
     except (KeyError, ValueError):
         net = None
     return {'lane': lane, 'mode': mode_of(ini) if ini else None, 'ini': ini, 'netsim': net,
+            'net_link': link_text(ini) if link_on(ini) else None,
             'net_reorder': bool(net) and ini.get('net_reorder') == '1',
             'dll_sha256': sha256(f'{d}/dinput.dll') if os.path.exists(f'{d}/dinput.dll') else None,
             'fm': fm, 'fm_sha256': fm_hash, 'fm_extra_files': fm_extra,
@@ -208,8 +212,79 @@ def keep_evidence(lane):
     return dest
 
 
+OUTAGE_MAX = 30000   # ms: analyze.py takes a delivery 60 s after the send for another message's (NET_LATE)
+NET_BASE = ('net_delay_ms', 'net_jitter_ms', 'net_loss_pct', 'net_seed')
+NET_OUTAGES = {   # NETSIM's /<name>=a:b:c -> the DLL's ini keys (netsim.h net_cfg_t)
+    'burst': ('net_burst_good_ms', 'net_burst_bad_ms', 'net_burst_loss_pct'),
+    'stall': ('net_stall_every_ms', 'net_stall_min_ms', 'net_stall_max_ms'),
+    'blackout': ('net_blackout_every_ms', 'net_blackout_ms')}
+
+
+def parse_link(text):
+    """One link of NETSIM, "delay_ms,jitter_ms,loss_pct[,seed][/burst=GOOD:BAD:LOSS][/stall=EVERY:MIN:MAX]
+    [/blackout=EVERY:LENGTH]" (ms; loss in %), -> {ini key: int}, the outages' keys only when asked for:
+    burst: spells of LOSS % for BAD ms on average, every GOOD ms on average; stall: every EVERY ms nothing is delivered for
+    MIN..MAX ms, then all at once; blackout: every EVERY ms nothing sent for LENGTH ms arrives (netsim.h). ValueError if bad."""
+    base, *outages = text.split('/')
+    v = base.split(',')
+    if len(v) not in (3, 4) or not all(re.fullmatch(r'\d{1,10}', x) for x in v):
+        raise ValueError(f'NETSIM link {text!r}: want delay_ms,jitter_ms,loss_pct[,seed], whole numbers >= 0, no spaces')
+    d, j, loss, seed = (list(map(int, v)) + [1])[:4]
+    if d > 60000 or j > 60000 or loss > 100 or seed > SEED_MAX:
+        raise ValueError(f'NETSIM link {text!r}: delay and jitter <= 60000 ms, loss <= 100 %, seed <= {SEED_MAX}')
+    link = dict(zip(NET_BASE, (d, j, loss, seed)))
+    for o in outages:
+        name, _, vals = o.partition('=')
+        keys, vals = NET_OUTAGES.get(name), vals.split(':')
+        if not keys or keys[0] in link or len(vals) != len(keys) or not all(re.fullmatch(r'\d{1,7}', x) for x in vals):
+            raise ValueError(f'NETSIM link {text!r}: want /burst=GOOD:BAD:LOSS, /stall=EVERY:MIN:MAX, /blackout=EVERY:LENGTH, each once')
+        vals = list(map(int, vals))
+        if not (vals[0] > 0 and vals[1] > 0 and (name != 'burst' or 0 < vals[2] <= 100)
+                and (name != 'stall' or vals[1] <= vals[2] < vals[0] and vals[2] <= OUTAGE_MAX)
+                and (name != 'blackout' or vals[1] <= OUTAGE_MAX and vals[0] - vals[1] >= max(1, 2 * d))):
+            raise ValueError(f'NETSIM link {text!r}: /{o}: lengths > 0, LOSS 1..100, MIN <= MAX < EVERY, a round trip (2 x delay) or '
+                             f'more between blackouts (a repeat must find one), stalls and blackouts <= {OUTAGE_MAX} ms')
+        link.update(zip(keys, vals))
+    return link
+
+
+def parse_links(net):
+    """NETSIM "<link>[@<lane>=<link>]..." -> {None: every lane's link, lane: its own} (asymmetric links: each lane impairs what
+    it receives, so @host= is the way from the clients to the host). A lane's link without a seed takes the first one's."""
+    first, *own = net.split('@')
+    links = {None: parse_link(first)}
+    for o in own:
+        lane, eq, text = o.partition('=')
+        if not eq or not re.fullmatch(r'host|client[1-8]', lane) or lane in links:
+            raise ValueError(f'NETSIM={net!r}: want @host=<link> or @client<1-8>=<link>, each once')
+        links[lane] = parse_link(text)
+        if text.split('/')[0].count(',') == 2:
+            links[lane]['net_seed'] = links[None]['net_seed']
+    return links
+
+
+def link_on(link):
+    """True if the ini keys (parse_link, or a read_ini dict) ask for any impairment."""
+    n = {k: int(link.get(k, 0) or 0) for ks in (NET_BASE[:3], *NET_OUTAGES.values()) for k in ks}
+    return (any(n[k] for k in NET_BASE[:3]) or (n['net_burst_good_ms'] > 0 and n['net_burst_bad_ms'] > 0 and n['net_burst_loss_pct'] > 0)
+            or (n['net_stall_every_ms'] > 0 and n['net_stall_max_ms'] > 0 and n['net_stall_max_ms'] >= n['net_stall_min_ms'])
+            or (n['net_blackout_every_ms'] > 0 and n['net_blackout_ms'] > 0))
+
+
+def link_text(ini):
+    """The netsim's settings as the DLL logs them (netsim.h net_describe)."""
+    n = lambda k: int(ini.get(k, '1' if k == 'net_seed' else '0') or 0)
+    text = (f'delay {n("net_delay_ms")} ms, jitter +-{n("net_jitter_ms")} ms, loss {n("net_loss_pct")}%, seed {n("net_seed")}, '
+            + ('REORDERED (stress)' if n('net_reorder') else 'in order'))
+    b, s, o = ([n(k) for k in NET_OUTAGES[name]] for name in ('burst', 'stall', 'blackout'))
+    return (text + (f', burst {b[0]}/{b[1]} ms {b[2]}%' if all(b) else '')
+            + (f', stall every {s[0]} ms {s[1]}..{s[2]} ms' if s[0] and s[2] and s[2] >= s[1] else '')
+            + (f', blackout every {o[0]} ms {o[1]} ms' if all(o) else ''))
+
+
 def parse_netsim(net, reorder=None):
-    """NETSIM "delay_ms,jitter_ms,loss_pct[,seed]" -> (delay, jitter, loss, seed), seed 1 by default; None if empty.
+    """NETSIM (parse_links: "delay_ms,jitter_ms,loss_pct[,seed]", outages, a lane's own link) checked -> the first link's
+    (delay, jitter, loss, seed), seed 1 by default; None if empty.
     reorder: NET_REORDER, checked too: 1 (the stress mode: messages overtake each other, which the game's transport
     doesn't do) needs a NETSIM; 0 or empty is in order.
     Anything else raises ValueError before a lane is touched: 1, 2 or 5+ fields, a field that isn't a whole number
@@ -221,15 +296,10 @@ def parse_netsim(net, reorder=None):
         if reorder == '1':
             raise ValueError('NET_REORDER=1 without NETSIM')
         return None
-    v = net.split(',')
-    if len(v) not in (3, 4) or not all(re.fullmatch(r'\d{1,10}', x) for x in v):
-        raise ValueError(f'NETSIM={net!r}: want delay_ms,jitter_ms,loss_pct[,seed], whole numbers >= 0, no spaces')
-    d, j, loss, seed = (list(map(int, v)) + [1])[:4]
-    if d > 60000 or j > 60000 or loss > 100 or seed > SEED_MAX:
-        raise ValueError(f'NETSIM={net!r}: delay and jitter <= 60000 ms, loss <= 100 %, seed <= {SEED_MAX}')
-    if reorder == '1' and not (d or j or loss):
-        raise ValueError(f'NET_REORDER=1 with NETSIM={net!r}: no delay, jitter or loss, so netsim is off')
-    return d, j, loss, seed
+    links = parse_links(net)
+    if reorder == '1' and not any(map(link_on, links.values())):
+        raise ValueError(f'NET_REORDER=1 with NETSIM={net!r}: no impairment, so netsim is off')
+    return tuple(links[None][k] for k in NET_BASE)
 
 
 SEED_MAX = 2 ** 31 - 1 - 100000   # room for lane_seed
@@ -256,9 +326,11 @@ def expected_ini(mode, lane_bot, env=None):
     st = env.get('STEER', st)
     text = (f'[T2MPFix]\nsend_fix={sf}\nrecv_fix={rf}\nsteer_fix={st}\ntelemetry=1\nmax_players={env.get("MAXP", "0")}\n'
             f'damage_fix={env.get("DAMAGE", "1")}\n[qa]\nenable=1\nbot=bot_{lane}.txt\n')
-    net = parse_netsim(env.get('NETSIM'), env.get('NET_REORDER'))
-    if net:
-        text += 'net_delay_ms={}\nnet_jitter_ms={}\nnet_loss_pct={}\nnet_seed={}\n'.format(*net[:3], lane_seed(net[3], lane))
+    if parse_netsim(env.get('NETSIM'), env.get('NET_REORDER')):
+        links = parse_links(env['NETSIM'])
+        link = dict(links.get(lane, links[None]))
+        link['net_seed'] = lane_seed(link['net_seed'], lane)
+        text += ''.join(f'{k}={v}\n' for k, v in link.items())
         if env.get('NET_REORDER') == '1':
             text += 'net_reorder=1\n'
     return lane, bot, text
@@ -321,18 +393,15 @@ def log_problems(log, ini):
             bad.append(f'hook {name}: {status}')
     for pat in ('signature mismatch', 'hook failed', 'MH_Initialize failed', 'bot: cannot open'):
         bad += [l.split('] ', 1)[-1] for l in log.splitlines() if pat in l]
-    net = [int(ini.get(k, d) or 0) for k, d in (('net_delay_ms', '0'), ('net_jitter_ms', '0'), ('net_loss_pct', '0'),
-                                                ('net_seed', '1'))]
-    order = 'REORDERED (stress)' if ini.get('net_reorder') == '1' else 'in order'
-    lines = re.findall(r'\] netsim: delay (-?\d+) ms, jitter \+-(-?\d+) ms, loss (-?\d+)%, seed (-?\d+)(?:, (.*))?', log)
-    if any(net[:3]):
-        if [(tuple(map(int, l[:4])), l[4].strip()) for l in lines] != [(tuple(net), order)]:
-            bad.append(f'netsim lines {lines}, the ini asks for {net}, {order}')
+    lines = [l.strip() for l in re.findall(r'\] netsim: (delay .*)', log)]
+    if link_on(ini):
+        if lines != [link_text(ini)]:
+            bad.append(f'netsim lines {lines}, the ini asks for {link_text(ini)!r}')
         missing = [h for h in NET_HOOKS if not re.search(rf'\] hook {h}\s+0x[0-9a-f]+: MH_OK,', log)]
         if missing:
             bad.append(f'no MH_OK hook {", ".join(missing)} (netsim is not running)')
     elif lines:
-        bad.append(f'netsim {lines[0]} in a lane without net_* in its ini')
+        bad.append(f'netsim {lines[0]!r} in a lane without net_* in its ini')
     return bad
 
 
@@ -370,15 +439,15 @@ def exit_counts(log):
 
 
 def net_asked(ini):
-    """True if the ini (read_ini dict) asks for netsim delay, jitter or loss."""
-    return any(int(ini.get(k, '0') or 0) for k in ('net_delay_ms', 'net_jitter_ms', 'net_loss_pct'))
+    """True if the ini (read_ini dict) asks for the netsim."""
+    return link_on(ini)
 
 
 def netsim_problems(exits):
     """exits: {lane: (ini dict, exit_counts or None)} of one run's lanes. Netsim ran where asked: each such lane's exit
     line shows netsim handled a heartbeat (delayed + dropped > 0: every lane receives at least the spawn heartbeats;
     an idle peer without send_fix sends only those, so delayed alone can be 0 by chance under loss), and, with delay
-    or jitter asked, the run's lanes delayed > 0 heartbeats in all (the observer's, in practice). [] if fine."""
+    jitter or stalls asked, the run's lanes delayed > 0 heartbeats in all (the observer's, in practice). [] if fine."""
     bad, delayed, want_delay = [], 0, False
     for lane, (ini, counts) in sorted(exits.items()):
         if not net_asked(ini):
@@ -386,7 +455,7 @@ def netsim_problems(exits):
         if counts is None or counts[1] + counts[2] == 0:
             bad.append(f'{lane}: netsim asked for, its exit line shows no heartbeat handled ({counts})')
         delayed += counts[1] if counts else 0
-        want_delay |= any(int(ini.get(k, '0') or 0) for k in ('net_delay_ms', 'net_jitter_ms'))
+        want_delay |= any(int(ini.get(k, '0') or 0) for k in ('net_delay_ms', 'net_jitter_ms', 'net_stall_every_ms'))
     if want_delay and delayed == 0:
         bad.append('netsim delay asked for, no lane delayed a heartbeat')
     return bad

@@ -35,7 +35,7 @@ build/test_send: tests/test_send.c src/send_rule.h
 
 build/test_netsim: tests/test_netsim.c src/netsim.h
 	mkdir -p build
-	gcc -O1 -Wall -Wextra -Isrc -fsanitize=address -o $@ tests/test_netsim.c
+	gcc -O1 -Wall -Wextra -Wno-missing-field-initializers -Isrc -fsanitize=address -o $@ tests/test_netsim.c -lm
 
 build/test_hook: tests/test_hook.c src/hook_enable.h
 	mkdir -p build

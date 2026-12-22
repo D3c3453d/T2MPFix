@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # A/B test: one moving player (bot), one observer; same session flow for every mode.
 #   run_ab.sh <seconds> <mode>...       modes: stock fixed send_only recv_only steer_only
-#   env: MOVER=host|client1 (default client1), BOT=<tools/qa/bots/ name> for the mover (default walker), NETSIM,
+#   env: MOVER=host|client1 (default client1), BOT=<tools/qa/bots/ name> for the mover (default walker), NETSIM (lanes.py
+#        parse_links: delay,jitter,loss[,seed], outages /burst= /stall= /blackout=, a lane's own link @<lane>=),
 #        NET_REORDER=1 (with NETSIM: the stress mode in which messages overtake each other, which the game's transport
 #        doesn't do; the folder gets _reorder after _net…, so regress.sh's "latest" can't pick it up)
 # Results: tools/qa/results/<stamp>_<mode>/{host,client1}_tel.csv, {host,client1}_T2MPFix.log, meta.json (lanes.py
@@ -20,13 +21,14 @@ bot=${BOT:-walker}        # which bot it runs (tools/qa/bots/<bot>.txt)
 [ -f "bots/$bot.txt" ] || { echo "no bot bots/$bot.txt"; exit 1; }
 python3 -I lanes.py parse_netsim "${NETSIM:-}" "${NET_REORDER:-}" >/dev/null || exit 1
 [ "${NET_REORDER:-0}" = 1 ] && reorder=_reorder || reorder=
+tag=${NETSIM:-}; tag=${tag//[,:]/-}; tag=${tag//[\/@]/_}      # 60,30,2/stall=7000:500:2000 -> 60-30-2_stall=7000-500-2000
 stamp=$(date +%Y%m%d_%H%M%S)
 fail=0
 mkdir -p results; marker=$(mktemp -p results .run_ab_start.XXXXXX)   # crash dumps newer than this are this run's
 trap 'rm -f "$marker"' EXIT
 for mode in "$@"; do
-  out=results/${stamp}_${mode}_${mover}${NETSIM:+_net${NETSIM//,/-}}${reorder}${STEER:+_steer$STEER}${BOT:+_$BOT}
-  mkdir -p "$out"
+  out=results/${stamp}_${mode}_${mover}${tag:+_net$tag}${reorder}${STEER:+_steer$STEER}${BOT:+_$BOT}
+  mkdir -p "$out" || { echo "FAIL $mode: mkdir (a NETSIM too long for a folder name?)"; exit 1; }
   if [ "$mover" = host ]; then bots="host:$bot client1:idle"; else bots="host:idle client1:$bot"; fi
   started=0
   for try in 1 2; do    # injected menu clicks are occasionally dropped; relaunch once

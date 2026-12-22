@@ -238,6 +238,8 @@ static net_queue_t net_q;
 static int net_ready;
 static unsigned net_dropped, net_delayed, net_delivered, net_resent, net_flushed, net_early, net_ignored;
 static int net_most;                /* the longest the queue got */
+static int net_now;                 /* the outages (net_outage()) at the last ghost frame */
+static unsigned net_outages[3];     /* bursts, stalls, blackouts seen */
 
 static int netsim_on(void) { return net_on(&cfg.net); }
 
@@ -275,8 +277,17 @@ static void net_deliver(int i, double t)
 /* Every ghost frame, before the remote ghosts move. */
 static void netsim_tick(void)
 {
+    static const char *const name[3] = { "burst", "stall", "blackout" };
     int i;
     double t = now_ms();
+    int was = net_now;
+    net_now = net_outage(&net_q, &cfg.net, t);
+    for (i = 0; i < 3; i++) {
+        int on = net_now >> i & 1;
+        if (on == (was >> i & 1)) continue;
+        net_outages[i] += on;
+        if (g_tel) fprintf(g_tel, "N,%.3f,%u,%s,%d\n", t, sim_ms(), name[i], on);
+    }
     while ((i = net_next(&net_q, t)) >= 0) net_deliver(i, t);
 }
 
@@ -379,8 +390,9 @@ static void netsim_init(void)
         if (!hook(h[i].va, h[i].det, h[i].orig, h[i].name)) { logf_("netsim: hook failed, off"); return; }
     net_q.rng = net_seed_state(cfg.net.seed);
     net_ready = 1;
-    logf_("netsim: delay %d ms, jitter +-%d ms, loss %d%%, seed %d, %s", cfg.net.delay_ms, cfg.net.jitter_ms,
-          cfg.net.loss_pct, cfg.net.seed, cfg.net.reorder ? "REORDERED (stress)" : "in order");
+    char what[256];
+    net_describe(&cfg.net, what, sizeof what);
+    logf_("netsim: %s", what);
 }
 
 static void __cdecl hk_ghost_frame(int dt_ms)
@@ -595,6 +607,14 @@ static void load_config(const char *ini, const char *dir)
     cfg.net.loss_pct = GetPrivateProfileIntA("qa", "net_loss_pct", 0, ini);
     cfg.net.seed = GetPrivateProfileIntA("qa", "net_seed", 1, ini);
     cfg.net.reorder = GetPrivateProfileIntA("qa", "net_reorder", 0, ini);   /* stress: not what the transport does */
+    cfg.net.burst_good_ms = GetPrivateProfileIntA("qa", "net_burst_good_ms", 0, ini);
+    cfg.net.burst_bad_ms = GetPrivateProfileIntA("qa", "net_burst_bad_ms", 0, ini);
+    cfg.net.burst_loss_pct = GetPrivateProfileIntA("qa", "net_burst_loss_pct", 0, ini);
+    cfg.net.stall_every_ms = GetPrivateProfileIntA("qa", "net_stall_every_ms", 0, ini);
+    cfg.net.stall_min_ms = GetPrivateProfileIntA("qa", "net_stall_min_ms", 0, ini);
+    cfg.net.stall_max_ms = GetPrivateProfileIntA("qa", "net_stall_max_ms", 0, ini);
+    cfg.net.blackout_every_ms = GetPrivateProfileIntA("qa", "net_blackout_every_ms", 0, ini);
+    cfg.net.blackout_ms = GetPrivateProfileIntA("qa", "net_blackout_ms", 0, ini);
     char bot[MAX_PATH] = "";
     GetPrivateProfileStringA("qa", "bot", "", bot, sizeof bot, ini);
     if (bot[0]) snprintf(cfg.bot, sizeof cfg.bot, "%s%s", dir, bot);
@@ -682,8 +702,8 @@ static void shutdown_(int process_exit)
     for (int i = 0; i < N_FIXES; i++)
         if (fix_on[i] && fixes[i]->exit) fixes[i]->exit();
     if (net_ready) logf_("netsim totals: delivered %u, retransmitted %u, flushed %u, ignored %u (no ghost), early %u (queue "
-                         "full), pending %d, longest queue %d", net_delivered, net_resent, net_flushed, net_ignored,
-                         net_early, net_q.n, net_most);
+                         "full), pending %d, longest queue %d; bursts %u, stalls %u, blackouts %u", net_delivered, net_resent,
+                         net_flushed, net_ignored, net_early, net_q.n, net_most, net_outages[0], net_outages[1], net_outages[2]);
     logf_("exit: frames %u, netsim delayed %u dropped %u; %s (%d hooks, %s)", g_frames, net_delayed, net_dropped,
           detach_note(process_exit, g_hooked), g_hooked, g_pinned ? "pinned" : "not pinned");
     FILE *t = g_tel, *l = g_log;

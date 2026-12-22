@@ -2,7 +2,7 @@
 
 T2_TEST_DIR points at a temporary folder that plays the lanes; nothing outside it is touched except
 results/lanes/, which keep_evidence writes to (the test redirects RESULTS too)."""
-import glob, json, os, re, shutil, sys, tempfile, unittest
+import glob, json, os, re, shutil, subprocess, sys, tempfile, unittest
 
 TMP = tempfile.mkdtemp()
 os.environ['T2_TEST_DIR'] = TMP
@@ -399,8 +399,97 @@ class Lanes(unittest.TestCase):
     def test_netsim_contract_with_the_dll(self):
         main = open(os.path.join(SRC, 'main.c')).read()
         self.assertEqual(tuple(re.findall(r'^\s+NET_HOOK\(\w+, \w+, (\w+)\)', main, re.M)), lanes.NET_HOOKS)
-        self.assertIn('"netsim: delay %d ms, jitter +-%d ms, loss %d%%, seed %d, %s"', main)
-        self.assertIn('cfg.net.reorder ? "REORDERED (stress)" : "in order"', main)
+        self.assertIn('logf_("netsim: %s", what)', main)
+        # the settings' text: test_netsim.c holds net_describe() to the same two lines
+        c_test = open(os.path.join(SRC, '..', 'tests', 'test_netsim.c')).read()
+        plain = 'delay 150 ms, jitter +-75 ms, loss 10%, seed 7, in order'
+        full = ('delay 150 ms, jitter +-75 ms, loss 10%, seed 7, REORDERED (stress), burst 3000/300 ms 80%, '
+                'stall every 7000 ms 500..2000 ms, blackout every 25000 ms 5000 ms')
+        self.assertIn(f'"{plain}"', c_test)
+        self.assertIn(f'"{full}"', c_test.replace('"\n                     "', ''))
+        link = lanes.parse_link('150,75,10,7')
+        self.assertEqual(lanes.link_text(link), plain)
+        link = lanes.parse_link('150,75,10,7/burst=3000:300:80/stall=7000:500:2000/blackout=25000:5000')
+        self.assertEqual(lanes.link_text(dict(link, net_reorder='1')), full)
+        for k in [k for ks in (lanes.NET_BASE, *lanes.NET_OUTAGES.values()) for k in ks]:
+            self.assertIn(f'cfg.net.{k[4:]} = GetPrivateProfileIntA("qa", "{k}", {int(k == "net_seed")}, ini);', main)
+
+    def test_outages(self):
+        """Refine item 9b: bursts, stalls and blackouts in a NETSIM link."""
+        self.assertEqual(lanes.parse_link('60,30,2'), {'net_delay_ms': 60, 'net_jitter_ms': 30, 'net_loss_pct': 2, 'net_seed': 1})
+        self.assertEqual(lanes.parse_link('60,30,2,5/blackout=900:8/burst=4:5:6'),
+                         {'net_delay_ms': 60, 'net_jitter_ms': 30, 'net_loss_pct': 2, 'net_seed': 5, 'net_blackout_every_ms': 900,
+                          'net_blackout_ms': 8, 'net_burst_good_ms': 4, 'net_burst_bad_ms': 5, 'net_burst_loss_pct': 6})
+        for ok in ('0,0,0/burst=1:1:100', '0,0,0/stall=10:9:9', '0,0,0/stall=10:1:9'):
+            self.assertTrue(lanes.link_on(lanes.parse_link(ok)), ok)
+            self.assertEqual(lanes.parse_netsim(ok, '1'), (0, 0, 0, 1))         # an outage alone is netsim
+        for bad in ('60,30,2/', '60,30,2/burst', '60,30,2/burst=1:2', '60,30,2/burst=1:2:101', '60,30,2/burst=1:2:0',
+                    '60,30,2/burst=0:2:9', '60,30,2/burst=1:0:9', '60,30,2/stall=9:3:9', '60,30,2/stall=9:4:3', '60,30,2/stall=9:0:3',
+                    '0,0,0/blackout=9:9', '60,30,2/blackout=900:0', '60,30,2/blackout=900:-1', '60,30,2/blackout=900:8:7',
+                    '50,0,0/blackout=100:60', '50,0,0/blackout=160:61', '60,30,2/blackout=100000:30001', '60,30,2/stall=40000:1:30001', '60,30,2/blackout=100000000:8',
+                    '60,30,2/lag=9:8', '60,30,2/burst=1:2:3/burst=1:2:3', '60,30,2/burst=1:2: 3', '/burst=1:2:3', '60,30/burst=1:2:3'):
+            with self.assertRaises(ValueError, msg=bad):
+                lanes.parse_netsim(bad)
+        self.assertEqual(lanes.parse_link('50,0,0/blackout=160:60/stall=30001:1:30000')['net_blackout_ms'], 60)
+        self.assertFalse(lanes.link_on({}))
+        off = 'delay 0 ms, jitter +-0 ms, loss 0%, seed 1, in order'
+        self.assertEqual(lanes.link_text({}), off)
+        for ini in ({'net_burst_good_ms': '1', 'net_burst_bad_ms': '1'}, {'net_stall_every_ms': '1', 'net_stall_min_ms': '1'}, {'net_stall_every_ms': '9'},
+                    {'net_stall_min_ms': '1', 'net_stall_max_ms': '1'}, {'net_blackout_every_ms': '1'},
+                    {'net_stall_every_ms': '9', 'net_stall_min_ms': '6', 'net_stall_max_ms': '5'}):
+            self.assertEqual(lanes.link_text(ini), off, ini)
+            self.assertFalse(lanes.link_on(ini), ini)
+        self.assertEqual(lanes.link_text({'net_stall_every_ms': '9', 'net_stall_max_ms': '5'}), off + ', stall every 9 ms 0..5 ms')
+        self.assertTrue(lanes.link_text(lanes.parse_link('0,0,0/stall=10:9:9')).endswith(', stall every 10 ms 9..9 ms'))
+        self.assertTrue(self._ran_lane(NETSIM='150,75,10,7', log=self.LOG.replace('in order', 'in order ')))
+        self._ran_lane()
+        self.assertIsNone(lanes.lane_info('host')['net_link'])
+        for ini in ({'net_burst_good_ms': '1', 'net_burst_bad_ms': '1'}, {'net_burst_good_ms': '1', 'net_burst_loss_pct': '1'},
+                    {'net_burst_bad_ms': '1', 'net_burst_loss_pct': '1'}, {'net_stall_every_ms': '1', 'net_stall_min_ms': '1'},
+                    {'net_stall_min_ms': '1', 'net_stall_max_ms': '1'}, {'net_blackout_every_ms': '1'}, {'net_blackout_ms': '1'}, {'net_seed': '5'}):
+            self.assertFalse(lanes.net_asked(ini), ini)
+        # the ini, the log's line and the lane's meta
+        log = self.LOG.replace('in order', 'in order, stall every 7000 ms 500..2000 ms')
+        self.assertTrue(self._ran_lane(NETSIM='150,75,10,7/stall=7000:500:2000', log=log))
+        self.assertIn('net_stall_every_ms=7000\nnet_stall_min_ms=500\nnet_stall_max_ms=2000\n', open(f'{self.lane}/T2MPFix.ini').read())
+        self.assertIn('stall every 7000', lanes.lane_info('host')['net_link'])
+        self.assertFalse(self._ran_lane(NETSIM='150,75,10,7/stall=7000:500:2000'))              # the DLL ran without stalls
+        self.assertFalse(self._ran_lane(NETSIM='150,75,10,7/stall=7000:500:2001', log=log))
+        self.assertFalse(self._ran_lane(NETSIM='150,75,10,7', log=log))                         # stalls nobody asked for
+        stall = {'net_stall_every_ms': '9', 'net_stall_max_ms': '5'}
+        self.assertTrue(lanes.netsim_problems({'host': (stall, (9, 0, 1))}))                    # a stall delays
+
+    def test_asymmetric_links(self):
+        def ini(lane, net, **env):
+            return lanes.read_ini_text(lanes.expected_ini('fixed', f'{lane}:idle', dict(env, NETSIM=net))[2])
+        net = '20,5,0,7@host=150,75,10/stall=9:1:2@client2=30,0,0,40'
+        host, c1, c2 = (ini(l, net) for l in ('host', 'client1', 'client2'))
+        self.assertEqual([host[k] for k in lanes.NET_BASE] + [host['net_stall_every_ms']], ['150', '75', '10', '7', '9'])
+        self.assertEqual([c1[k] for k in lanes.NET_BASE], ['20', '5', '0', '1007'])       # the first link, no outage of host's
+        self.assertNotIn('net_stall_every_ms', c1)
+        self.assertEqual([c2[k] for k in lanes.NET_BASE], ['30', '0', '0', '2040'])
+        self.assertEqual(ini('host', '20,5,0,7@host=1,2,3/stall=9:1:2')['net_seed'], '7')
+        self.assertEqual(lanes.parse_netsim(net), (20, 5, 0, 7))
+        clean = ini('client1', '60,30,2@client1=0,0,0', NET_REORDER='1')
+        self.assertFalse(lanes.net_asked(clean))                                          # one lane's way clean
+        self.assertEqual(lanes.log_problems('[ 1] active: damage_fix recv_fix send_fix steer_fix\n[ 2] subclassed\n', clean), [])
+        self.assertEqual(lanes.parse_netsim('0,0,0@host=1,0,0', '1'), (0, 0, 0, 1))
+        for bad in ('60,30,2@', '60,30,2@host', '60,30,2@host=1,2', '60,30,2@client9=1,2,3', '60,30,2@client10=1,2,3', '60,30,2@dromed=1,2,3',
+                    '60,30,2@host=1,2,3@host=1,2,3', '@host=1,2,3', '60,30,2@hostx=1,2,3'):
+            with self.assertRaises(ValueError, msg=bad):
+                lanes.parse_netsim(bad)
+
+    def test_folder_tags(self):
+        """run_ab.sh and fm_remote.sh name a net run's folder alike; regress.sh looks for the plain ones."""
+        want = {'60,30,2': '60-30-2', '150,75,10,7': '150-75-10-7',
+                '60,30,2/stall=7000:500:2000@host=1,2,3': '60-30-2_stall=7000-500-2000_host=1-2-3'}
+        for script, var in (('run_ab.sh', 'NETSIM'), ('fm_remote.sh', 'net')):
+            text = open(os.path.join(os.path.dirname(os.path.abspath(lanes.__file__)), script)).read()
+            line = next(l for l in text.splitlines() if l.startswith('tag='))
+            self.assertIn('${tag:+_net$tag}', text)
+            for net, tag in want.items():
+                r = subprocess.run(['bash', '-uc', line + '\necho "$tag"'], env=dict(os.environ, **{var: net}), capture_output=True, text=True)
+                self.assertEqual(r.stdout.strip(), tag, (script, r.stderr))
 
     def test_expected_ini(self):
         _, _, text = lanes.expected_ini('fixed', 'host:idle', {})

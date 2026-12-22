@@ -2,7 +2,7 @@
 # A remote player's avatar on the test FM, per zone target: host = mover (testmap.py --marks on the host lane, the
 # zones' own steps), client1 = observer; one game run per mode (E2 and the teleport work once per run).
 #   fm_remote.sh <mode>...          modes as lanes.py setup (stock fixed send_only recv_only steer_only), each once
-# Env: ZONES (testmap.py --zones, default D,SF,LR,W,E,PT), NETSIM (as run_ab.sh: the same net_* but net_seed in both lanes, in
+# Env: ZONES (testmap.py --zones, default D,SF,LR,W,E,PT), NETSIM (as run_ab.sh, outages and a lane's own link too, in
 # meta.json's and summary.json's "netsim"; the folders get _net<d-j-l[-s]>), NET_REORDER=1 (run_ab.sh: the stress mode
 # that reorders messages; the folders get _reorder too), T2_WORKSPACE (default two levels above
 # the repo).
@@ -33,6 +33,7 @@ fail=0
 net=${NETSIM:-}
 python3 -I lanes.py parse_netsim "$net" "${NET_REORDER:-}" >/dev/null || exit 1
 [ "${NET_REORDER:-0}" = 1 ] && reorder=1 || reorder=
+tag=${net//[,:]/-}; tag=${tag//[\/@]/_}     # as run_ab.sh
 python3 -I - "$@" <<'EOF' || exit 1
 import sys; sys.path.insert(0, '.')
 import lanes
@@ -82,8 +83,8 @@ EOF
 }
 dirs=()
 for mode in "$@"; do
-  out=results/${stamp}_fm_${mode}${net:+_net${net//,/-}}${reorder:+_reorder}
-  mkdir -p "$out"
+  out=results/${stamp}_fm_${mode}${tag:+_net$tag}${reorder:+_reorder}
+  mkdir -p "$out" || { echo "FAIL $mode: mkdir (a NETSIM too long for a folder name?)"; exit 1; }
   started=0
   for try in 1 2; do    # injected menu clicks are occasionally dropped; relaunch once
     [ $try = 1 ] || echo "$mode: retry (the session did not start on try 1)"
