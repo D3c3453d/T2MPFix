@@ -894,5 +894,27 @@ check(stall_run(lambda t: late(4000 if 4000 <= t < 5000 or 5200 <= t < 6200 else
 two = lambda t: frozen(2200, 2900, 900)(t) if t < 4000 else frozen(4000, 5000, 1500)(t)
 o = out_run(two, [N(2200, 'stall', 1), N(2900, 'stall', 0), N(4000, 'stall', 1), N(5000, 'stall', 0), N(6700, 'stall', 1), N(6900, 'stall', 0)])['stall']
 check(100 < o['recover_ms_p50'] < o['recover_ms_max'], f"the median of three: {o}")
+# guessed (extrapolated) frames per heartbeat gap: 170 ms (short), 180 (not short any more), 300, one still open at the end
+def guess_run(walk, guessed, gaps=((2000, 2170), (2500, 2680), (3000, 3300)), last=7000, beats=True, marks=()):
+    ts = [t for t in sorted(set(range(0, last + 1, 50)) | {b for _, b in gaps}) if not any(a < t < b for a, b in gaps)]
+    Sg = [hb('S', t - 20, 1, i + 1, walk(t - 20)) for i, t in enumerate(ts)]
+    Hg = [hb('H', t, 2, i + 1, lift(walk(t - 20))) for i, t in enumerate(ts)] if beats else []
+    rows = [r.split(',') for r in R_rows(lambda t: lift(walk(max(0, t - 150))))]
+    rows = [','.join(p[:15] + ['1' if any(a <= float(p[1]) < b for a, b in guessed) else p[15]] + p[16:]) for p in rows]
+    return analyze(sender(walk, Sg + list(marks)), write(rows + Hg))
+short, edge, long_ = (2120, 2170), (2670, 2680), (3200, 3300)       # 3, 1 and 7 frames of 16 ms
+gg = guess_run(path, [short, edge, long_])
+check(gg['extrap_gap_max'] == 7 and gg['extrap_short_gap'] == 3 and gg['moving_extrapolated'] == 11, f"guesses per gap: "
+      f"{gg.get('extrap_gap_max')} {gg.get('extrap_short_gap')} {gg['moving_extrapolated']}")
+g2 = guess_run(path, [(3200, 3300), (4210, 4240), (4260, 4290)], gaps=((3000, 3300),))
+check(g2['extrap_gap_max'] == 7 and g2['extrap_short_gap'] == 3, f"two short gaps add up, the longest gap alone is the maximum: {g2.get('extrap_gap_max')} {g2.get('extrap_short_gap')}")
+g3 = guess_run(path, [(7010, 7200)])
+check(g3['extrap_gap_max'] == 11 and g3['extrap_short_gap'] == 0, f"a gap still open at the end isn't short: {g3.get('extrap_gap_max')} {g3.get('extrap_short_gap')}")
+g4 = guess_run(path_stop, [(4000, 4500)])
+check(g4['extrap_gap_max'] == 0 and g4['extrap_short_gap'] == 0, f"standing: not counted: {g4.get('extrap_gap_max')}")
+g5 = guess_run(path, [short], beats=False)
+check(g5['extrap_gap_max'] is None and g5['extrap_short_gap'] is None, f"no heartbeats: unknown, not 0: {g5.get('extrap_gap_max')}")
+g6 = guess_run(path, [short, long_], marks=("M,2300.000,0,mark late",))
+check(g6['windows']['late']['extrap_short_gap'] == 0 and g6['windows']['late']['extrap_gap_max'] == 7, "guesses per window")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

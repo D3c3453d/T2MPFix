@@ -78,4 +78,7 @@ In every run: each impaired lane's log has its `netsim:` line and "netsim delaye
 - `regress.sh` again on an idle PC (`20261222_221300…` on): **one bar FAILED**, all others pass: `fixed_net150` `moving_extrapolated` 45, bar ≤ 40 (seven runs since item 5b: 9–25). Fixed path_dev
   max 0.085 / 0.098 / 0.158; localhost lag p50 / p95 105 / 114 ms (110 / 123 under the load), speed error p95 0.53 (0.74). Not the code (Observed): `interp.c` of items 5b, 5ca, 5cb and now, replayed on
   this run's heartbeats, all give 45. The run had 12 heartbeat gaps that outlast the buffer while the player moves (the others 5–8), two of them long enough for the full 9 frames (the others 0–1).
-  The bar was set from four runs, so it can fail a healthy build; it is not changed here.
+  The bar was set from four runs, so it could fail a healthy build.
+- That bar is replaced by two per heartbeat gap: `extrap_gap_max` ≤ 11 (guessed frames in one gap) and `extrap_short_gap` ≤ 2 (those in gaps under 180 ms, which the buffer should cover). On the
+  stored runs at 150±75/10 %: the 8 since item 5b have 3–9 and 0–1 and pass both (the 45 too), the 13 before it 6–10 and 3–10 and all fail the second. The last run's heartbeats replayed: `interp.c`
+  from before item 5b 10 and 7 (fails the second), guessing for 200 ms instead of 100: 13 and 1 (fails the first). The maximum per gap alone wouldn't see the stutter of item 5b.

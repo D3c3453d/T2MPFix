@@ -36,6 +36,10 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
   moving_*     recv_fix's mode on the frames where the lag-shifted truth moves (>= MOVING over the frame, as for
                freeze): moving_frames, moving_interpolated / _extrapolated / _held / _single (R's first mode 0..3),
                moving_fallback (the placement fallback). A held frame while the player moves is a stutter.
+  extrap_*     the extrapolated ones of those frames (guesses) by the gap between received heartbeats they fall in:
+               extrap_gap_max the most in one gap (recv_fix stops guessing after max_extrap_ms), extrap_short_gap all in
+               gaps < SHORT_GAP, which the buffer should cover. Their total, moving_extrapolated, depends on how many
+               long gaps the run happened to have.
   step         per-frame displacement of the avatar (p50/p95/max) on the frames where it moved at all (zero
                steps are left out).
   speed_err    |avatar speed - true speed| over 100 ms (truth shifted by the median lag), u/s: catch-up
@@ -150,6 +154,8 @@ REST_OFF = 0.1         # units: a stop whose median rest_err is above this rests
                        # all fixes: good stops <= 0.07; a lost final "stopped" heartbeat 0.01-0.14 (the player slows
                        # down over ~150 ms and each slower step is sent), the last two lost 0.24, refine item 7)
 FACING_REST_OFF = 2.0  # deg: the same for the heading at rest (worst stop in the stored runs 0.23: not visible)
+SHORT_GAP = 180        # ms: recv_fix's buffer should cover a heartbeat gap shorter than this at 150+-75 ms (three send intervals of
+                       # 60 ms: two lost in a row, or one and jitter). Guessed frames in such gaps, 10 % loss: 0-1 since item 5b, 3-10 before
 MISSING_GAP = 100      # ms: a gap in the ghost's R rows (the window's edges included) longer than this counts whole in
                        # avatar_missing_ms (10 frames at the lanes' 100 fps cap; the longest inside the windows of the
                        # 16 regress runs of 2026-12-10: 44 ms)
@@ -899,6 +905,14 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facin
     av_len = sum(d for a, b in pairs_R for d in [dist(a['after'], b['after'])] if d <= TELEPORT)
     # recv_fix's mode on the frames where the lag-shifted truth moves (MOVING)
     MF = [f for f in F if f.get('moving')]
+    # guessed frames per gap between two received heartbeats (the one after the last is open: never short)
+    Hb = [h[0] for h in H]
+    per_gap = {}
+    for f in MF:
+        if f['rf_mode'] == 1:
+            j = bisect.bisect_right(Hb, f['t'])
+            per_gap[j] = per_gap.get(j, 0) + 1
+    in_short = sum(n for j, n in per_gap.items() if 0 < j < len(Hb) and Hb[j] - Hb[j - 1] < SHORT_GAP)
     fm4 = [f['frozen_moving'] for f in F if 'frozen_moving' in f]
     pdb = [f['path_dev_before'] for f in F if 'path_dev_before' in f]
     # relobj: the receiver's frames whose latest heartbeat said "relative to an object"
@@ -937,6 +951,7 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facin
         'fixed_frames': sum(r['fixed'] for r in Rw), 'fallback_frames': sum(r['fallback'] for r in Rw),
         'moving_frames': len(MF), 'moving_interpolated': sum(f['rf_mode'] == 0 for f in MF),
         'moving_extrapolated': sum(f['rf_mode'] == 1 for f in MF), 'moving_held': sum(f['rf_mode'] == 2 for f in MF),
+        'extrap_gap_max': max(per_gap.values(), default=0) if Hb else None, 'extrap_short_gap': in_short if Hb else None,
         'moving_single': sum(f['rf_mode'] == 3 for f in MF), 'moving_fallback': sum(f['fallback'] for f in MF),
         'sends_relobj': sends_rel, 'sends_relobj_changed': sum(1 for s in sends if s[6] & FLAG_RELOBJ_CHANGED),
         'hb_relobj': sum(1 for h in hbs if h[6] & FLAG_RELOBJ),

@@ -119,7 +119,11 @@ BARS = {
         # error 5.88-6.08). "Offline": item 5b's interp.c on the heartbeats two older runs received
         ('frozen_moving_pct', '<', 3, 'healthy 0.20-0.43 %, offline <= 0.6; one gap of two round trips: 1 %'),
         ('moving_held', '<=', 60, 'healthy 0-9, offline <= 17; one gap of two round trips: ~43 frames'),
-        ('moving_extrapolated', '<=', 40, 'healthy 11-25 frames, offline <= 30'),
+        # guesses are judged per heartbeat gap, not in total: how many long gaps a run has is the network's doing (total
+        # 9-25 in seven healthy runs, 45 in the eighth: that failed the old bar, <= 40, with interp.c unchanged)
+        ('extrap_gap_max', '<=', 11, 'healthy 3-9 (20 % loss: 9-10): 100 ms of guessing (max_extrap_ms) at the lanes\' 100 fps, one '
+                                     'frame at the edge'),
+        ('extrap_short_gap', '<=', 2, 'healthy 0-1 (20 % loss: 0); the loss stutter, a buffer that runs dry (before item 5b): 3-10'),
         ('speed_err_p95', '<', 5.5, 'healthy 4.69-4.85: the jitter of the receive times'),
         ('lag_ms_p95', '<', 700, 'healthy 419-437'),
         ('hb_gap_moving_max_ms', '<', 800, 'healthy 243-416; two round trips: ~730'),
