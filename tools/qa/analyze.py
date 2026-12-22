@@ -17,7 +17,7 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                wrote the position; path_dev_before_p95/max is the same on R.before, one engine frame later
                (which of the two the player sees is Unknown; report it, bar on R.after).
                path_dev_max_no_jump is the largest outside the windows marked "jump" (the whole run's without marks):
-               under loss a jump inside a heartbeat gap is crossed straight (refine item 5cb), the rest must stay on the path.
+               DLLs before refine item 5cb crossed a jump inside a heartbeat gap straight; the rest must stay on the path.
   path_len_ratio  the avatar's path length (R.after, steps over TELEPORT left out: jumps count those) over the
                sender's (sender_travelled): a shaking avatar is on its path but travels too far; None under 1 unit.
   lag_err      distance to where the player really was at the same moment (lag included).

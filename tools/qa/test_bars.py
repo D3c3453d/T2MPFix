@@ -182,7 +182,7 @@ BAD = {
         'facing_err_max': [10], 'mode_lag_ms_max': [400],
         'frozen_moving_pct': [0.8], 'moving_fallback': [1], 'moving_held': [11], 'moving_extrapolated': [21]},
     'fixed_net150': _COMMON_BAD | _FIXED_BAD | _SEND_FIX_BAD | _NET_BAD | {
-        'path_dev_max': [1.5], 'path_dev_max_no_jump': [0.5], 'path_dev_p95': [0.05], 'frames_off_path_gt1': [21], 'moving_fallback': [1], 'freeze_max_ms': [500],
+        'path_dev_max': [0.5], 'path_dev_max_no_jump': [0.5], 'path_dev_p95': [0.05], 'frames_off_path_gt1': [1], 'moving_fallback': [1], 'freeze_max_ms': [500],
         'frozen_moving_pct': [3], 'moving_held': [61], 'moving_extrapolated': [41], 'speed_err_p95': [5.5],
         'lag_ms_p95': [700], 'hb_gap_moving_max_ms': [800], 'heartbeats_per_s': [7.99], 'facing_err_max': [15],
         'mode_lag_ms_max': [1000]},

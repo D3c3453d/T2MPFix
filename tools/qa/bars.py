@@ -103,14 +103,16 @@ BARS = {
         ('moving_extrapolated', '<=', 20, 'healthy 1-4 frames'),
         ('mode_lag_ms_max', '<', 400, 'healthy 97-223; two round trips: 60 + 30 + 2 x 120 + ~40 ms = 370')]),
     'fixed_net150': merged(COMMON, FIXED, SEND_FIX, NET, NO_FALLBACK, [
-        # a gap of 400-690 ms behind a retransmitted heartbeat: recv_fix extrapolates 100 ms along the last step, then holds.
-        # A jump inside the gap is crossed straight, up to ~1.3 off its arc: the two bars that see jumps stay wide until
-        # item 5cb (then back to < 0.5 and 0 frames).
+        # a gap of 400-690 ms behind a retransmitted heartbeat: recv_fix goes on for 100 ms, slowing down, then holds, and crosses
+        # the gap along the jump's arc (before item 5cb straight, up to 1.3-1.4 off). Known and not widened: after a gap of
+        # two round trips with a take-off in it the avatar catches up in one step of 3.4-3.8, which fails jumps_gt3 (at 20 %
+        # loss 4 of 9 runs, at 10 % not seen; item 9b).
         ('path_dev_max_no_jump', '<', 0.5, 'healthy <= 0.31, at 20 % loss <= 0.24; before item 5ca 0.67-0.75 in 6 of 10 runs (guesses '
                                            'and placements into walls)'),
-        ('path_dev_max', '<', 1.5, 'healthy 0.10-0.48; a whole jump in a gap of 690 ms (20 % loss): 1.27, 1.31'),
+        ('path_dev_max', '<', 0.5, 'healthy <= 0.20 (replayed), at 20 % loss 0.12-0.42; jumps crossed straight (before item 5cb): '
+                                   '0.63, 1.31, 1.42 at 20 % loss'),
         ('path_dev_p95', '<', 0.05, 'healthy 0.008-0.012: off the path only in such a gap; stock-like ~6'),
-        ('frames_off_path_gt1', '<=', 20, 'healthy 0; a whole jump in a gap of 690 ms (20 % loss): 8, 10'),
+        ('frames_off_path_gt1', '==', 0, 'healthy 0, also at 20 % loss; a jump crossed straight in a gap of 690 ms: 8, 10'),
         ('freeze_max_ms', '<', 500, 'healthy 21-90 (before item 5b 126-146); two round trips: a gap of ~730 ms less ~200 '
                                     'buffered and 100 extrapolated: ~430; freezing 1.35 s: 1350'),
         # the loss stutter (refine item 5b; before it, DLLs to d218d033: frozen 12.2-14.9 %, 43-70 extrapolated, speed
