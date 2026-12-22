@@ -106,7 +106,7 @@ BARS = {
         # a gap of 400-690 ms behind a retransmitted heartbeat: recv_fix goes on for 100 ms, slowing down, then holds, and crosses
         # the gap along the jump's arc (before item 5cb straight, up to 1.3-1.4 off). Known and not widened: after a gap of
         # two round trips with a take-off in it the avatar catches up in one step of 3.4-3.8, which fails jumps_gt3 (at 20 %
-        # loss 4 of 9 runs, at 10 % not seen; item 9b).
+        # loss 4 of 9 runs, at 10 % not seen; item 9c).
         ('path_dev_max_no_jump', '<', 0.5, 'healthy <= 0.31, at 20 % loss <= 0.24; before item 5ca 0.67-0.75 in 6 of 10 runs (guesses '
                                            'and placements into walls)'),
         ('path_dev_max', '<', 0.5, 'healthy <= 0.20 (replayed), at 20 % loss 0.12-0.42; jumps crossed straight (before item 5cb): '

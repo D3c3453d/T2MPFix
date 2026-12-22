@@ -111,6 +111,14 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                (0 says nothing in a window with net_guaranteed_sent 0),
                net_guaranteed_ms_max the longest time from such a send to its delivery. net_out_of_order: delivered
                messages whose seq is not newer than the one delivered before (0 but in the stress mode NET_REORDER=1).
+  outages      (refine item 9b: the netsim's bursts, stalls and blackouts, the receiver's N rows: N, t, sim, kind, 1 begins | 0
+               is over) per kind: n; moving (the sender travelled >= MOVING u/s over it; the rest is over those); ms_max; step_max the
+               avatar's largest step from its start to RECOVER_MAX after its end or the next outage's start (the hop); recover_ms p50/max the time from its
+               end until the avatar has been within CAUGHT_DIST of the true path of the last CAUGHT_MS for CAUGHT_FOR ms (it
+               includes the link's delay); not_recovered: not before the next one or RECOVER_MAX. Too short a time to tell (< CAUGHT_FOR)
+               counts in neither; one that ends inside another counts only in n. The player's own teleports count in step_max.
+               Whole run only, not on lifts (world positions). An outage longer than CAUGHT_MS counts for net_guaranteed_*: their
+               settling time is NET_SETTLE + the longest one.
   stops_*      (refine item 7b) flag bit 0 (guaranteed, taken even when late) on the three kinds of sends that send_fix could
                take from stock without it (mode changes and a turn's end while moving are not counted), from the sender's S rows: stops_sent the heartbeats with velocity exactly 0 after a moving one, relobj_changes_sent
                those with flag 0x4, turn_stops_sent those of a standing player with turn rate 0 after a turning one;
@@ -148,6 +156,8 @@ MISSING_GAP = 100      # ms: a gap in the ghost's R rows (the window's edges inc
 FROZEN_MOVING = 4.0    # u/s and fraction: frozen_moving_pct (refine item 1b fixed this definition) counts the frames where
 GUARANTEED = 0x805     # S flags the sender picks a guaranteed message for (0x554dd2: & 0x804 FullHB, else bit 0 NormHB)
 NET_SETTLE = 5000      # ms: a guaranteed heartbeat sent this long before the receiver's telemetry ends must be delivered
+CAUGHT_DIST, CAUGHT_MS, CAUGHT_FOR = 1.0, 600, 300     # outages: caught up (150+-75 ms/10 %: lag p95 435 ms, path_dev < 0.5)
+RECOVER_MAX = 6000     # ms after an outage
 NET_LATE = 60000       # ms: a delivery later than this after the send is another message's
 FROZEN_RATIO = 0.2     # the lag-shifted truth moves at least FROZEN_MOVING and the avatar less than FROZEN_RATIO of that
 
@@ -233,7 +243,60 @@ def load_net(path):
     return out
 
 
-def net_metrics(S, D, t_end, inside):
+def load_outages(path):
+    """The netsim's outages (refine item 9b), the receiver's N rows: [(kind, start, end)] by start, end inf for one still on."""
+    out, on = [], {}
+    with open(path, newline='') as f:
+        for line in f:
+            p = line.split(',')
+            if p[0] != 'N' or len(p) != 5 or not line.endswith('\n'):
+                continue
+            if p[4].strip() == '1':
+                on[p[3]] = float(p[1])
+            elif p[3] in on:
+                out.append((p[3], on.pop(p[3]), float(p[1])))
+    out += [(kind, a, math.inf) for kind, a in on.items()]
+    return sorted(out, key=lambda o: o[1])
+
+
+def outage_metrics(L, Lt, rows, off, outages, t0, t1):
+    """The `outages` metrics (docstring) of the outages that start in t0..t1; {} without any."""
+    Rt = [r['t'] for r in rows]
+    out = {}
+    for i, (kind, a, b) in enumerate(outages):
+        if not t0 <= a or b > t1:
+            continue
+        m = out.setdefault(kind, {'n': 0, 'moving': 0, 'ms_max': 0, 'step_max': 0.0, 'recover': [], 'not_recovered': 0})
+        m['n'] += 1
+        if any(o[1] <= b < o[2] for o in outages):
+            continue        # another one goes on: its end counts
+        k0, k1 = bisect.bisect_left(Lt, a), bisect.bisect_right(Lt, b)
+        way = sum(d for p, q in zip(L[k0:k1], L[k0 + 1:k1]) if (d := dist(p[1:], q[1:])) <= TELEPORT)
+        if b <= a or way / (b - a) * 1000 < MOVING:
+            continue
+        m['moving'] += 1
+        m['ms_max'] = max(m['ms_max'], round(b - a))
+        until = min([o[1] for o in outages[i + 1:] if o[1] >= b] + [b + RECOVER_MAX, t1])
+        since = None
+        for j in range(max(1, bisect.bisect_left(Rt, a)), bisect.bisect_right(Rt, until)):
+            r = rows[j]
+            m['step_max'] = max(m['step_max'], round(dist(r['after'], rows[j - 1]['after']), 2))
+            if r['t'] < b or since is not None and r['t'] - since >= CAUGHT_FOR:
+                continue
+            on = nearest(L, Lt, tuple(r['after'][k] - off[k] for k in range(3)), r['t'], CAUGHT_MS)[0] <= CAUGHT_DIST
+            since = (r['t'] if since is None else since) if on else None
+        last = Rt[bisect.bisect_right(Rt, until) - 1]
+        if since is not None and last - since >= CAUGHT_FOR:
+            m['recover'].append(since - b)
+        elif since is None and until - b >= CAUGHT_FOR:
+            m['not_recovered'] += 1
+    for m in out.values():
+        rec = m.pop('recover')
+        m['recover_ms_p50'], m['recover_ms_max'] = rnd(pct(rec, 0.5), 0), rnd(max(rec, default=float('nan')), 0)
+    return out
+
+
+def net_metrics(S, D, t_end, inside, settle=NET_SETTLE):
     """The net_* metrics (docstring): S the sender's S rows, D the ghost's D rows (load_net) in delivery order, t_end the
     end of the receiver's telemetry, inside(t) the window. {} without D rows (no netsim, or a DLL before item 9a)."""
     if not D:
@@ -247,7 +310,7 @@ def net_metrics(S, D, t_end, inside):
             if last is not None and not 0 < (d[2] - last) % 65536 < 32768:
                 older.append(d[0])
             last = d[2]
-    sent = [s for s in S if s[6] & GUARANTEED and inside(s[0]) and s[0] <= t_end - NET_SETTLE
+    sent = [s for s in S if s[6] & GUARANTEED and inside(s[0]) and s[0] <= t_end - settle
             and not any(0 <= t - s[0] <= NET_LATE for t in gone.get(s[1], ()))]   # its ghost went first (a player left)
     # at most NET_LATE after the send: the 16-bit seq comes round again after about an hour
     took = [min((t - s[0] for t in got.get(s[1], ()) if 0 <= t - s[0] <= NET_LATE), default=None) for s in sent]
@@ -553,10 +616,10 @@ def pick_ghost(L, Lt, rows, S, H, t0, t1):
     return min(objs, key=score), 'closest track', scores
 
 
-def nearest(L, Lt, p, t):
-    """(path_dev, tau): the distance from p to the true path in [t - 1500, t + 100] (segments between L rows; a
+def nearest(L, Lt, p, t, back=1500):
+    """(path_dev, tau): the distance from p to the true path in [t - back, t + 100] (segments between L rows; a
     teleport's segment is skipped) and the time of its nearest point; (nan, None) without a segment."""
-    i0 = bisect.bisect_left(Lt, t - 1500)
+    i0 = bisect.bisect_left(Lt, t - back)
     i1 = bisect.bisect_right(Lt, t + 100)
     seg = L[max(0, i0 - 1):min(len(L), i1 + 1)]
     best, tau = float('nan'), None
@@ -909,8 +972,10 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     rows = [r for r in rows if r['obj'] == ghost]
     H = [h for h in H if h[2] == ghost]
     D = [d for d in load_net(receiver) if d[1] == ghost]
+    outages = load_outages(receiver)
+    settle = NET_SETTLE + max((min(b, own1) - a for _, a, b in outages), default=0)
     def net(inside):
-        return net_metrics(S, D, own1, lambda t: t0 <= t <= t1 and inside(t))
+        return net_metrics(S, D, own1, lambda t: t0 <= t <= t1 and inside(t), settle)
     pairs = match_heartbeats([s for s in S if t0 - 5000 <= s[0] <= t1], [h for h in H if t0 <= h[0] <= t1])
     # constant offset: median of displayed - true, using the best lag per frame (path matching)
     offs = []
@@ -945,6 +1010,8 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     })
     if facing is not None:
         out['facing_lag_ms'] = facing_lag
+    if outages:
+        out['outages'] = outage_metrics(L, Lt, rows, off, outages, t0, t1)
     out['warnings'] = [w for w in (out.get('warning'), off_warn) if w]
     labels = sorted({lab for lab, _, _ in spans})
     if labels:

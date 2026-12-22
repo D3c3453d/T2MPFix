@@ -812,5 +812,87 @@ for dx, fixed, warned in ((-0.6, lambda i: True, True), (-0.6, lambda i: False, 
     check(near(real_offset(o), abs(dx), 0.15) and (o['offset_warning'] is not None) == warned,
           f"dx {dx}, {o['fixed_frames']} of {o['frames']} frames fixed: {o['offset']} {o['offset_warning']}")
 check(off_run(0, lambda i: False, dz=-0.3)['offset_warning'] is not None, "the height's band is the same for both")
+# z. (refine item 9b) outages: the netsim's bursts, stalls and blackouts (N rows)
+from analyze import load_outages
+def N(t, kind, on): return f"N,{t:.3f},0,{kind},{on}"
+check(load_outages(write([N(1, 'stall', 1), N(2, 'burst', 1), N(4, 'burst', 0), "D,5.000,0,2", N(6, 'stall', 0), N(7, 'burst', 1), "N,8.000,0,burst,0,9"]))
+      == [('stall', 1.0, 6.0), ('burst', 2.0, 4.0), ('burst', 7.0, math.inf)], "load_outages: pairs by kind, by start; one still on")
+def frozen(a, b, back):     # the avatar 150 ms behind; from a to b it stands, then it is back on its place in `back` ms (0: in one step)
+    def show(t):
+        now = max(0, t - 150)
+        if not a <= t < b + back: return lift(path(now))
+        stuck = a - 150
+        return lift(path(stuck if t < b else stuck + (now - stuck) * (t - b) / back))
+    return show
+def out_run(show, rows, walk=path): return analyze(sender(walk), receiver(show, rows)).get('outages')
+o = out_run(frozen(4000, 5000, 0), [N(4000, 'stall', 1), N(5000, 'stall', 0)])
+check(list(o) == ['stall'] and (o['stall']['n'], o['stall']['moving'], o['stall']['ms_max'], o['stall']['not_recovered']) == (1, 1, 1000, 0), f"one stall: {o}")
+check(near(o['stall']['step_max'], 10, 0.3) and o['stall']['recover_ms_max'] <= 16, f"it catches up in one step of 10 units: {o}")
+o = out_run(frozen(4000, 5000, 1500), [N(4000, 'blackout', 1), N(5000, 'blackout', 0)])['blackout']
+# x ms after the end it is 1150 + x - (1000 + x) x / 1500 ms behind: 700 (CAUGHT_MS + 1 unit at 10 u/s) at x = 1109
+check(o['step_max'] < 0.5 and near(o['recover_ms_max'], 1109, 17) and o['recover_ms_p50'] == o['recover_ms_max'], f"it glides back: {o}")
+o = out_run(lambda t: lift(path(max(0, min(t, 4000) - 150))), [N(4000, 'stall', 1), N(5000, 'stall', 0)])['stall']
+check((o['moving'], o['not_recovered'], o['recover_ms_max']) == (1, 1, None), f"it never comes back: {o}")
+o = out_run(frozen(4000, 5000, 1500), [N(4000, 'burst', 1), N(5000, 'burst', 0), N(5300, 'burst', 1), N(5400, 'burst', 0)])['burst']
+check((o['n'], o['moving'], o['not_recovered']) == (2, 2, 1), f"the next one comes before it is back: {o}")
+o = out_run(lambda t: lift(path_stop(max(0, t - 150))), [N(4000, 'stall', 1), N(5000, 'stall', 0)], path_stop)['stall']
+check((o['n'], o['moving'], o['recover_ms_max']) == (1, 0, None), f"a standing player shows nothing: {o}")
+o = out_run(frozen(4000, 5000, 0), [N(500, 'stall', 1), N(900, 'stall', 0), N(4000, 'stall', 1), N(5000, 'stall', 0), N(7900, 'stall', 1), N(9900, 'stall', 0)])['stall']
+check(o['n'] == 1, f"only those inside the run: {o}")
+check('outages' not in good, "none without N rows")
+def late_g(rows):       # a guaranteed one sent at 7200, still on its way when the receiver's telemetry ends at 13500
+    fl2 = [hb('S', 7200, 1, 72, path(7200), 0x11)]
+    return analyze(sender(extra=fl2), receiver(lambda t: lift(path(max(0, t - 150))), [D(3000, 9)] + rows + ["M,13500.000,0,quit"]))
+check(late_g([])['net_guaranteed_undelivered'] == 1, "5 s are enough without outages")
+check(late_g([N(3000, 'blackout', 1), N(5000, 'blackout', 0)])['net_guaranteed_sent'] == 0, "with an outage of 2 s they need 7 s")
+check(late_g([N(7000, 'blackout', 1)])['net_guaranteed_sent'] == 0, "one still on at the end counts to the end")
+check(late_g([N(3000, 'burst', 1), N(4000, 'burst', 0), N(5000, 'burst', 1), N(6000, 'burst', 0)])['net_guaranteed_sent'] == 1, "the longest one, not all")
+check(late_g([N(3000, 'blackout', 1), N(5000, 'blackout', 0), N(5500, 'burst', 1), N(5600, 'burst', 0)])['net_guaranteed_sent'] == 0, "not the shortest one")
+# edges from the review
+def raw(text):
+    f = tempfile.NamedTemporaryFile('w', suffix='.csv', delete=False); f.write(text); f.close(); return f.name
+check(load_outages(raw(N(1, 'burst', 1) + '\nN,2.000,0,burst,0')) == [('burst', 1.0, math.inf)], "a cut last line")
+check(load_outages(write([N(1, 'burst', 1), N(2, 'burst', 0), N(3, 'burst', 0)])) == [('burst', 1.0, 2.0)], "an end without a start")
+late = lambda t: lift(path(max(0, t - 150)))
+def stall_run(show, rows=(), walk=path): return out_run(show, [N(4000, 'stall', 1), N(5000, 'stall', 0)] + list(rows), walk)
+check(out_run(late, [N(7000, 'stall', 1), N(7984, 'stall', 0)])['stall']['n'] == 1, "one that ends with the run")
+hop = lambda t: (30.0 if t < 4500 else 80.0, 0.0, 5.0) if t >= 3000 else path(t)
+check(stall_run(lambda t: lift(hop(max(0, t - 150))), (), hop)['stall']['moving'] == 0, "a teleport is no walk")
+check(out_run(late, [N(4000, 'stall', 1), N(4000, 'stall', 0)])['stall']['moving'] == 0, "no length")
+slow = lambda t: (4 * t / 1000, 0.0, 5.0)
+check(stall_run(lambda t: lift(slow(max(0, t - 150))), (), slow)['stall']['moving'] == 1, "4 u/s moves")
+o = out_run(frozen(4000, 6000, 0), [N(4000, 'stall', 1), N(4400, 'burst', 1), N(4500, 'burst', 0), N(6000, 'stall', 0)])
+check(o['stall']['recover_ms_max'] <= 16 and (o['burst']['n'], o['burst']['moving'], o['burst']['recover_ms_max']) == (1, 0, None),
+      f"a burst inside a stall doesn't end the stall's recovery and isn't blamed for it: {o}")
+o = stall_run(frozen(4000, 5000, 0), [N(5000, 'burst', 1), N(5100, 'burst', 0)])['stall']
+check((o['recover_ms_max'], o['moving'], o['not_recovered']) == (None, 0, 0), f"the next one starts at its end: {o}")
+check(stall_run(late, [N(5200, 'burst', 1), N(5400, 'burst', 0)])['stall'] | {'step_max': 0} == {'n': 1, 'moving': 1, 'ms_max': 1000, 'step_max': 0, 'not_recovered': 0,
+      'recover_ms_p50': None, 'recover_ms_max': None}, "200 ms to the next one: too short to tell")
+o = out_run(late, [N(7300, 'stall', 1), N(7800, 'stall', 0)])['stall']
+check((o['recover_ms_max'], o['not_recovered']) == (None, 0), f"the run's end too: {o}")
+o = stall_run(frozen(4000, 5000, 0), [N(4500, 'burst', 1), N(5000, 'burst', 0)])
+check((o['stall']['moving'], o['burst']['moving']) == (1, 1), f"two that end in one frame both count: {o}")
+check(out_run(late, [N(4000, 'burst', 1), N(4500, 'burst', 0), N(4300, 'stall', 1)])['burst']['moving'] == 0, "one ends inside a stall still on")
+for nxt in (5150, 5350):
+    o = out_run(frozen(4000, 5200, 0), [N(4000, 'stall', 1), N(5000, 'stall', 0), N(nxt, 'burst', 1), N(nxt + 50, 'burst', 0)])['stall']
+    check((o['not_recovered'], o['recover_ms_max']) == (0, None), f"the next one {nxt - 5000} ms after it: too short to tell: {o}")
+long_ = lambda t: (10 * t / 1000, 0.0, 5.0)
+def long_run(back):      # 16 s; frozen from 2500 to 3000, back on its place at `back`
+    show = lambda t: lift(long_(max(0, (2500 if 2500 <= t < back else t) - 150)))
+    ls = [f"L,{t:.3f},0,1,{long_(t)[0]:.3f},0.000,5.000" for t in range(0, 16000, 16)]
+    rs = [f"R,{t:.3f},0,2,00000003,{x},{y},{z},{x},{y},{z},0,0,0,1,0,100" for t in range(0, 16000, 16) for x, y, z in [show(t)]]
+    return analyze(write(ls), write(rs + [N(2500, 'stall', 1), N(3000, 'stall', 0)]))['outages']['stall']
+o = long_run(8000); check(near(o['recover_ms_max'], 5000, 17), f"5 s after it: {o}")
+o = long_run(10000); check(o['not_recovered'] == 1 and o['step_max'] < 1, f"7 s after it is too late: {o}")
+side = lambda t: (lambda p: (p[0], p[1] + (5 if 4300 <= t < 4600 else 0), p[2]))(late(t))
+check(near(stall_run(side)['stall']['step_max'], 5, 0.3), "a step during it counts")
+check(out_run(late, [N(2000, 'stall', 1), N(2300, 'stall', 0)])['stall']['step_max'] < 0.5, "from the window's first frame")
+rs = [','.join(p[:5] + ['999', '999', '999'] + p[8:]) for p in (r.split(',') for r in R_rows(late))]
+check(analyze(sender(), write(rs + [N(4000, 'stall', 1), N(5000, 'stall', 0)]))['outages']['stall']['step_max'] < 0.5, "from the last frame's shown place")
+check(stall_run(lambda t: late(5600 if 5600 <= t < 7000 else t))['stall']['recover_ms_max'] <= 16, "a later freeze is not its own")
+check(stall_run(lambda t: late(4000 if 4000 <= t < 5000 or 5200 <= t < 6200 else t))['stall']['recover_ms_max'] > 1000, "back for 200 ms only")
+two = lambda t: frozen(2200, 2900, 900)(t) if t < 4000 else frozen(4000, 5000, 1500)(t)
+o = out_run(two, [N(2200, 'stall', 1), N(2900, 'stall', 0), N(4000, 'stall', 1), N(5000, 'stall', 0), N(6700, 'stall', 1), N(6900, 'stall', 0)])['stall']
+check(100 < o['recover_ms_p50'] < o['recover_ms_max'], f"the median of three: {o}")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)
