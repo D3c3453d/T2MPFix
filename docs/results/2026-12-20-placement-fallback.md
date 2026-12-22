@@ -38,7 +38,7 @@ Evidence labels: Observed (seen in a run or a test), Derived, Unknown.
 
 **Not reached: path_dev max < 0.5 at 20 % loss.** Every frame over 0.5 that is left belongs to a jump inside a heartbeat gap: the straight line between two
 snapshots cuts the jump's arc (0.63, 1.31), or the avatar goes on along the floor for 100 ms while the sender has taken off (0.63). Neither is the
-placement or a wall. Open as refine item 5cb.
+placement or a wall. Fixed since: refine item 5cb (`2026-12-22-jumps-across-a-gap.md`).
 
 ## Offline replay
 The heartbeats received in 13 stored runs (150±75 ms, 10 to 25 % loss) put through `interp.c` at the recorded frames. Largest path_dev on
