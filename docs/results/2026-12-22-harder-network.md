@@ -4,6 +4,9 @@ QA only: the netsim learns outages, the four fixes are those of `11d483b7…`. R
 schedule for every setting used here, 400,000 frames compared offline). Run folders are under `tools/qa/results/` (not in git). Two instances on one PC, the host's view of
 client1 walking, unless said. Evidence labels: Observed, Derived, Unknown.
 
+**Background load:** leftover test processes used 4 of the PC's 32 cores from 19:00 and 13 from 19:17 on (Observed: start times), so during every run below except the first burst pair (seed 1), and
+during the first regress. That regress's localhost lag was 5–9 ms higher than without the load (last section). The matrix wasn't repeated; hops of 10 units and more don't come from that (Derived).
+
 ## What the netsim can do now (`mod/src/netsim.h`)
 `NETSIM=delay,jitter,loss[,seed][/burst=GOOD:BAD:LOSS][/stall=EVERY:MIN:MAX][/blackout=EVERY:LENGTH][@<lane>=<link>]…` (ms, %). All count from the first message, so that
 stock and fixed runs with one seed meet the same outages. They hit the whole receiving link, on top of the base delay, jitter and loss.
@@ -70,5 +73,9 @@ In every run: each impaired lane's log has its `netsim:` line and "netsim delaye
   stalls (all at once, in arrival order), the random sequence of item 9a without outages. `test_lanes.py`: the grammar, per-lane links, the log line. `test_analyze.py`: `outages`.
 - An independent review in two rounds found an endless loop for blackouts closer together than a round trip, bursts missing after long pauses and three errors in the outage metrics: fixed
   before the final build. Of 188 mutants 10 are equivalent; the others are killed (the last 10 by tests added after the second round, rerun here).
-- `regress.sh` on `f4b3c4ec…`: **ALL PASS** on the first run (`20261222_194705…` on; fixed path_dev max 0.069 localhost, 0.098 at 60±30/2 %, 0.103 at 150±75/10 %). A 45 s run of that DLL with all three outages
+- `regress.sh` on `f4b3c4ec…`, under the background load: **ALL PASS** (`20261222_194705…` on; fixed path_dev max 0.069 localhost, 0.098 at 60±30/2 %, 0.103 at 150±75/10 %). A 45 s run of that DLL with all three outages
   and a clean way back (`20261222_200439`): 11 bursts, 6 stalls, 2 blackouts, the same as the build before it.
+- `regress.sh` again on an idle PC (`20261222_221300…` on): **one bar FAILED**, all others pass: `fixed_net150` `moving_extrapolated` 45, bar ≤ 40 (seven runs since item 5b: 9–25). Fixed path_dev
+  max 0.085 / 0.098 / 0.158; localhost lag p50 / p95 105 / 114 ms (110 / 123 under the load), speed error p95 0.53 (0.74). Not the code (Observed): `interp.c` of items 5b, 5ca, 5cb and now, replayed on
+  this run's heartbeats, all give 45. The run had 12 heartbeat gaps that outlast the buffer while the player moves (the others 5–8), two of them long enough for the full 9 frames (the others 0–1).
+  The bar was set from four runs, so it can fail a healthy build; it is not changed here.
