@@ -11,9 +11,14 @@ static const interp_cfg_t CFG = { 60, 300, 50, 100, 20.0f };
 
 static snap_t mk(double t, float x, float y, float z, float vx, float vy, float vz, uint16_t h)
 {
-    snap_t s = { t, { x, y, z }, { vx, vy, vz }, h, 0 };
+    snap_t s = { t, { x, y, z }, { vx, vy, vz }, h, 0, 0 };
     return s;
 }
+
+static snap_t with_mode(snap_t s, int mode) { s.mode = (uint8_t)mode; return s; }
+
+#define SLOW60 0.0456f   /* 60 ms past the newest snapshot on the ground = 45.6 ms of way: slowing by 1 / 125 ms, */
+#define LEFT60 0.52f     /* to 0.52 of the speed */
 
 /* A player walking at 15 u/s along x, sending every ~50 ms with +-10 ms jitter: the
  * displayed position equals the true position delay ms ago. */
@@ -88,15 +93,32 @@ static void test_extrapolation_cap(void)
     interp_out_t o;
     interp_sample(&b, &CFG, 200 + interp_delay(&b, &CFG) + 5000, &o);
     CHECK(o.mode == 2, "mode %d", o.mode);
-    CHECK(fabsf(o.pos[0] - (3.0f + 1.5f)) < 1e-3f, "held at %.3f, want 4.5", o.pos[0]);
+    CHECK(fabsf(o.pos[0] - (3.0f + 0.9f)) < 1e-3f, "held at %.3f, want 3.9", o.pos[0]);   /* 60 ms of way in 100 ms of slowing down */
     CHECK(o.vel[0] == 0, "held avatar still has velocity");
-    static const struct { double ex; int mode; float x; } K[] = { { 99, 1, 4.485f }, { 101, 2, 4.5f } };
-    for (int k = 0; k < 2; k++) {
+    static const struct { double ex; int mode; float x, v; } K[] = { { 50, 1, 3.6f, 9 }, { 99, 1, 3.89694f, 3.12f }, { 101, 2, 3.9f, 0 } };
+    for (int k = 0; k < 3; k++) {
         interp_reset(&b);
         for (int i = 0; i < 5; i++) { snap_t s = mk(i * 50, (float)(i * 0.75), 0, 0, 15, 0, 0, 0); interp_push(&b, &CFG, &s); }
         interp_sample(&b, &CFG, 200 + interp_delay(&b, &CFG) + K[k].ex, &o);
-        CHECK(o.mode == K[k].mode && fabsf(o.pos[0] - K[k].x) < 1e-3f && o.vel[0] == (k ? 0 : 15), "%.0f ms past the newest: mode %d x %.3f v %.1f",
+        CHECK(o.mode == K[k].mode && fabsf(o.pos[0] - K[k].x) < 1e-4f && fabsf(o.vel[0] - K[k].v) < 1e-3f, "%.0f ms past the newest: mode %d x %.3f v %.1f",
               K[k].ex, o.mode, o.pos[0], o.vel[0]);
+    }
+}
+
+/* max_extrap_ms = 0 in the ini: no guess at all, on the ground or in the air. */
+static void test_no_extrapolation(void)
+{
+    const interp_cfg_t c = { 60, 300, 50, 0, 20.0f };
+    for (int mode = 0; mode <= 6; mode += 6) {
+        interp_t b; interp_reset(&b);
+        for (int i = 0; i < 3; i++) {
+            snap_t s = mk(i * 50, i * 0.4f, 0, 5, 8, 0, 0, 0);
+            s.mode = (uint8_t)mode;
+            interp_push(&b, &c, &s);
+        }
+        interp_out_t o;
+        interp_sample(&b, &c, 130 + interp_delay(&b, &c), &o);
+        CHECK(o.mode == 2 && o.pos[0] == 0.8f && o.pos[2] == 5 && o.reported, "mode %d: %d x %.3f z %.3f", mode, o.mode, o.pos[0], o.pos[2]);
     }
 }
 
@@ -351,12 +373,12 @@ static void test_extrapolation_follows_the_path(void)
     interp_out_t o = extrap(mk(0, 0, 0, 0, -9.9f, 4.8f, 0, 0), mk(50, 0, 0.24f, 0, -9.9f, 4.8f, 0, 0), 60);
     CHECK(o.mode == 1, "wall: mode %d", o.mode);
     CHECK(fabsf(o.pos[0]) < 1e-4f, "extrapolated %.3f into the wall", o.pos[0]);
-    CHECK(fabsf(o.pos[1] - (0.24f + 4.8f * 0.06f)) < 1e-3f, "along the wall: y %.3f", o.pos[1]);
-    CHECK(fabsf(o.vel[0]) < 1e-4f && fabsf(o.vel[1] - 4.8f) < 1e-3f, "wall: velocity %.2f %.2f", o.vel[0], o.vel[1]);
+    CHECK(fabsf(o.pos[1] - (0.24f + 4.8f * SLOW60)) < 1e-3f, "along the wall: y %.3f", o.pos[1]);
+    CHECK(fabsf(o.vel[0]) < 1e-4f && fabsf(o.vel[1] - 4.8f * LEFT60) < 1e-3f, "wall: velocity %.2f %.2f", o.vel[0], o.vel[1]);
     CHECK(!o.reported, "a guess must not count as reported");
-    /* held past the limit: the same 100 ms along the wall */
+    /* held past the limit: slowed down over 100 ms along the wall */
     o = extrap(mk(0, 0, 0, 0, -9.9f, 4.8f, 0, 0), mk(50, 0, 0.24f, 0, -9.9f, 4.8f, 0, 0), 400);
-    CHECK(o.mode == 2 && fabsf(o.pos[0]) < 1e-4f && fabsf(o.pos[1] - 0.72f) < 1e-3f, "held: mode %d %.3f %.3f", o.mode, o.pos[0], o.pos[1]);
+    CHECK(o.mode == 2 && fabsf(o.pos[0]) < 1e-4f && fabsf(o.pos[1] - 0.528f) < 1e-3f, "held: mode %d %.3f %.3f", o.mode, o.pos[0], o.pos[1]);
     CHECK(at_speed(&o) == 0 && !o.reported, "held: speed %.2f reported %d", at_speed(&o), o.reported);
     /* pushing against a wall without moving, and turning back: no guess, so the player is where they said */
     o = extrap(mk(0, 0, 0, 0, -9.9f, 0, 0, 0), mk(50, 0, 0.005f, 0, -9.9f, 4.8f, 0, 0), 60);
@@ -365,23 +387,23 @@ static void test_extrapolation_follows_the_path(void)
     CHECK(o.pos[0] == 0.5f && o.reported, "turned back: x %.3f reported %d", o.pos[0], o.reported);
     /* a slow crawl (1.4 u/s, 0.07 per heartbeat) still extrapolates */
     o = extrap(mk(0, 0, 0, 0, 1.4f, 0, 0, 0), mk(50, 0.07f, 0, 0, 1.4f, 0, 0, 0), 60);
-    CHECK(fabsf(o.pos[0] - (0.07f + 1.4f * 0.06f)) < 1e-3f && !o.reported, "crawl: x %.3f reported %d", o.pos[0], o.reported);
-    /* the velocity points off the step on one level axis: still along the whole step, (0.3, 0.4) x 3.4 / 0.25 */
+    CHECK(fabsf(o.pos[0] - (0.07f + 1.4f * SLOW60)) < 1e-3f && !o.reported, "crawl: x %.3f reported %d", o.pos[0], o.reported);
+    /* the velocity points off the step on one level axis: still along the whole step, (0.3, 0.4) x 3.4 / 0.25, slowed to 0.52 */
     o = extrap(mk(0, 0, 0, 0, -2, 10, 0, 0), mk(50, 0.3f, 0.4f, 0, -2, 10, 0, 0), 60);
-    CHECK(fabsf(o.vel[0] - 4.08f) < 1e-3f && fabsf(o.vel[1] - 5.44f) < 1e-3f, "along the step: %.3f %.3f", o.vel[0], o.vel[1]);
+    CHECK(fabsf(o.vel[0] - 4.08f * LEFT60) < 1e-3f && fabsf(o.vel[1] - 5.44f * LEFT60) < 1e-3f, "along the step: %.3f %.3f", o.vel[0], o.vel[1]);
     /* jitter: two heartbeats 1 ms apart; the speed is the sender's, not step / gap */
     o = extrap(mk(0, 0, 0, 0, 8, 0, 0, 0), mk(1, 0.4f, 0, 0, 8, 0, 0, 0), 60);
-    CHECK(fabsf(o.pos[0] - 0.88f) < 1e-3f, "1 ms apart: x %.3f", o.pos[0]);
+    CHECK(fabsf(o.pos[0] - (0.4f + 8 * SLOW60)) < 1e-3f, "1 ms apart: x %.3f", o.pos[0]);
     /* the shortest step that shows a direction */
     o = extrap(mk(0, 0, 0, 0, 8, 0, 0, 0), mk(50, 0.009f, 0, 0, 8, 0, 0, 0), 60);
     CHECK(o.pos[0] == 0.009f && o.reported, "step 0.009: x %.3f", o.pos[0]);
     o = extrap(mk(0, 0, 0, 0, 8, 0, 0, 0), mk(50, 0.012f, 0, 0, 8, 0, 0, 0), 60);
-    CHECK(fabsf(o.pos[0] - 0.492f) < 1e-3f && !o.reported, "step 0.012: x %.3f", o.pos[0]);
+    CHECK(fabsf(o.pos[0] - (0.012f + 8 * SLOW60)) < 1e-3f && !o.reported, "step 0.012: x %.3f", o.pos[0]);
     /* on a lift the same */
     snap_t l0 = mk(0, 0, 0, 0, 8, 0, 0, 0), l1 = mk(50, 0.4f, 0, 0, 8, 0, 0, 0);
     l0.relobj = l1.relobj = 7;
     o = extrap(l0, l1, 60);
-    CHECK(o.relobj == 7 && fabsf(o.pos[0] - 0.88f) < 1e-3f, "on a lift: x %.3f", o.pos[0]);
+    CHECK(o.relobj == 7 && fabsf(o.pos[0] - (0.4f + 8 * SLOW60)) < 1e-3f, "on a lift: x %.3f", o.pos[0]);
     /* round a corner with a full ring: the step before the newest, wherever the ring's head is */
     interp_t r; interp_reset(&r);
     for (int i = 0; i < 40; i++) {
@@ -389,38 +411,271 @@ static void test_extrapolation_follows_the_path(void)
         interp_push(&r, &CFG, &w);
     }
     interp_sample(&r, &CFG, 39 * 50 + 60 + interp_delay(&r, &CFG), &o);
-    CHECK(r.count == INTERP_SLOTS && o.pos[0] == 19 && fabsf(o.pos[1] - 1.1f) < 1e-3f, "full ring: %.3f %.3f", o.pos[0], o.pos[1]);
+    CHECK(r.count == INTERP_SLOTS && o.pos[0] == 19 && fabsf(o.pos[1] - (0.5f + 10 * SLOW60)) < 1e-3f, "full ring: %.3f %.3f", o.pos[0], o.pos[1]);
     /* round a corner: the last step counts, not the one before it */
     interp_t b; interp_reset(&b);
     snap_t s[3] = { mk(0, 0, 0, 0, 10, 0, 0, 0), mk(50, 0.5f, 0, 0, 10, 0, 0, 0), mk(100, 0.5f, 0.5f, 0, 0, 10, 0, 0) };
     for (int i = 0; i < 3; i++) interp_push(&b, &CFG, &s[i]);
     interp_sample(&b, &CFG, 160 + interp_delay(&b, &CFG), &o);
-    CHECK(o.mode == 1 && o.pos[0] == 0.5f && fabsf(o.pos[1] - 1.1f) < 1e-3f, "corner: %.3f %.3f", o.pos[0], o.pos[1]);
+    CHECK(o.mode == 1 && o.pos[0] == 0.5f && fabsf(o.pos[1] - (0.5f + 10 * SLOW60)) < 1e-3f, "corner: %.3f %.3f", o.pos[0], o.pos[1]);
 }
 
-/* The floor under a falling player is unknown: they stay where they last were; a rise, a slope and stairs go on. */
-static void test_no_extrapolation_while_falling(void)
+/* A fall off an edge ends nobody knows where: they stay where they last were; stairs, slopes and ladders go on, slowing down. */
+static void test_extrapolation_up_and_down(void)
 {
     interp_out_t o = extrap(mk(0, 0, 0, 10, 8, 0, -10.4f, 0), mk(50, 0.4f, 0, 9.4f, 8, 0, -12, 0), 60);
     CHECK(o.mode == 1 && o.pos[0] == 0.4f && o.pos[2] == 9.4f && at_speed(&o) == 0 && o.reported, "fell on: %.3f %.3f", o.pos[0], o.pos[2]);
     o = extrap(mk(0, 0, 0, 10, 8, 0, 10, 0), mk(50, 0.4f, 0, 10.5f, 8, 0, 10, 0), 60);
-    CHECK(fabsf(o.pos[0] - 0.88f) < 1e-3f && fabsf(o.pos[2] - 11.1f) < 1e-3f && !o.reported, "rise: %.3f %.3f", o.pos[0], o.pos[2]);
-    o = extrap(mk(0, 0, 0, 10, 0, 0, 5, 0), mk(50, 0, 0, 10.25f, 0, 0, 5, 0), 60);
-    CHECK(fabsf(o.pos[2] - 10.55f) < 1e-3f && !o.reported, "straight up a ladder: z %.3f reported %d", o.pos[2], o.reported);
-    /* landed: on at full speed along the floor, not further down; walked off an edge: the fall has begun */
+    CHECK(fabsf(o.pos[0] - (0.4f + 8 * SLOW60)) < 1e-3f && fabsf(o.pos[2] - (10.5f + 10 * SLOW60)) < 1e-3f && !o.reported, "rise: %.3f %.3f", o.pos[0], o.pos[2]);
+    o = extrap(with_mode(mk(0, 0, 0, 10, 0, 0, 5, 0), 3), with_mode(mk(50, 0, 0, 10.25f, 0, 0, 5, 0), 3), 60);
+    CHECK(fabsf(o.pos[2] - (10.25f + 5 * SLOW60)) < 1e-3f && !o.reported, "straight up a ladder: z %.3f reported %d", o.pos[2], o.reported);
+    /* landed: on along the floor, not further down; walked off an edge: the fall has begun */
     o = extrap(mk(0, 0, 0, 10, 8, 0, -12, 0), mk(50, 0.4f, 0, 9.4f, 8, 0, 0, 0), 60);
-    CHECK(fabsf(o.pos[0] - 0.88f) < 1e-3f && o.pos[2] == 9.4f, "landed: %.3f %.3f", o.pos[0], o.pos[2]);
+    CHECK(fabsf(o.pos[0] - (0.4f + 8 * SLOW60)) < 1e-3f && o.pos[2] == 9.4f, "landed: %.3f %.3f", o.pos[0], o.pos[2]);
     o = extrap(mk(0, 0, 0, 10, 8, 0, 0, 0), mk(50, 0.4f, 0, 9.96f, 8, 0, -4.1f, 0), 60);
     CHECK(o.pos[0] == 0.4f && o.pos[2] == 9.96f, "off an edge: %.3f %.3f", o.pos[0], o.pos[2]);
     o = extrap(mk(0, 0, 0, 10, 11, 0, -2.75f, 0), mk(50, 0.55f, 0, 9.8625f, 11, 0, -2.75f, 0), 60);
-    CHECK(fabsf(o.pos[0] - 1.21f) < 1e-3f && fabsf(o.pos[2] - 9.6975f) < 1e-3f, "run down a 1:4 slope: %.3f %.3f", o.pos[0], o.pos[2]);
-    o = extrap(mk(0, 0, 0, 10, 0, 0, -3.9f, 0), mk(50, 0, 0, 9.805f, 0, 0, -3.9f, 0), 60);
-    CHECK(fabsf(o.pos[2] - 9.571f) < 1e-3f, "down a ladder: %.3f", o.pos[2]);
-    /* past the top of a jump: the step still goes up, the velocity doesn't */
+    CHECK(fabsf(o.pos[0] - (0.55f + 11 * SLOW60)) < 1e-3f && fabsf(o.pos[2] - (9.8625f - 2.75f * SLOW60)) < 1e-3f, "run down a 1:4 slope: %.3f %.3f",
+          o.pos[0], o.pos[2]);
+    o = extrap(mk(0, 0, 0, 10, 8, 0, -3.5f, 0), mk(50, 0.4f, 0, 9.83f, 8, 0, -3.5f, 0), 60);
+    CHECK(o.pos[0] > 0.7f && !o.reported, "steep slope: x %.3f", o.pos[0]);
+    o = extrap(with_mode(mk(0, 0, 0, 10, 0, 0, -3.9f, 0), 3), with_mode(mk(50, 0, 0, 9.805f, 0, 0, -3.9f, 0), 3), 60);
+    CHECK(fabsf(o.pos[2] - (9.805f - 3.9f * SLOW60)) < 1e-3f, "down a ladder: %.3f", o.pos[2]);
+    o = extrap(with_mode(mk(0, 0, 0, 10, 0, 0, -12, 0), 7), with_mode(mk(50, 0, 0, 9.4f, 0, 0, -12, 0), 7), 60);
+    CHECK(o.pos[2] == 9.4f && o.reported, "a falling body: %.3f", o.pos[2]);
+    /* the step still goes up, the velocity doesn't: level */
     o = extrap(mk(0, 0, 0, 10, 8, 0, 1, 0), mk(50, 0.4f, 0, 10.02f, 8, 0, -0.6f, 0), 60);
-    CHECK(o.pos[2] == 10.02f && fabsf(o.pos[0] - 0.88f) < 1e-3f, "jump top: %.3f %.3f", o.pos[0], o.pos[2]);
+    CHECK(o.pos[2] == 10.02f && fabsf(o.pos[0] - (0.4f + 8 * SLOW60)) < 1e-3f, "top of a rise: %.3f %.3f", o.pos[0], o.pos[2]);
     o = extrap(mk(0, 0, 0, 10, 8, 0, -1.5f, 0), mk(50, 0.4f, 0, 9.925f, 8, 0, -1.5f, 0), 60);
-    CHECK(o.pos[0] > 0.85f && o.pos[2] < 9.85f, "slope: %.3f %.3f", o.pos[0], o.pos[2]);
+    CHECK(fabsf(o.pos[0] - (0.4f + 8 * SLOW60)) < 1e-3f && fabsf(o.pos[2] - (9.925f - 1.5f * SLOW60)) < 1e-3f, "slope: %.3f %.3f", o.pos[0], o.pos[2]);
+}
+
+/* A real jump (13.4 u/s up, gravity 32): in the air for 0.8375 s, top 2.806 at 0.41875 s. Here it leaves the ground (z 0) at
+ * x = 0 at 8 u/s along x: where the player is at time s (they run on the ground before and after). */
+#define UP 13.4f
+static float jump_z(float s) { float z = UP * s - 16 * s * s; return s > 0 && z > 0 ? z : 0; }
+static snap_t jump(double t_ms, float s, float vx)
+{
+    int air = s > 0 && UP * s - 16 * s * s > 0;
+    return with_mode(mk(t_ms, vx * s, 0, jump_z(s), vx, 0, air ? UP - 32 * s : 0, 0), air ? 6 : 0);
+}
+
+/* The sample at share t of the way between two snapshots. */
+static interp_out_t between(snap_t a, snap_t n, double t)
+{
+    interp_t b; interp_reset(&b);
+    interp_push(&b, &CFG, &a);
+    interp_push(&b, &CFG, &n);
+    interp_out_t o;
+    CHECK(interp_sample(&b, &CFG, a.t_ms + (n.t_ms - a.t_ms) * t + interp_delay(&b, &CFG), &o) && o.mode == 0, "t %.2f: mode %d", t, o.mode);
+    return o;
+}
+
+/* A gap that hides a part of a jump: the avatar keeps to the arc, whatever the receive times say about the gap. */
+static void test_jump_inside_a_gap(void)
+{
+    static const float J[][2] = { { -0.2f, 0.3f }, { -0.2f, 0.7f }, { 0.3f, 1.1f }, { 0.6f, 1.0f }, { 0.1f, 0.7f }, { 0.5f, 0.8f }, { 0.1f, 0.3f } };
+    for (unsigned k = 0; k < sizeof J / sizeof *J; k++)
+        for (int jitter = -90; jitter <= 90; jitter += 45) {
+            float s0 = J[k][0], s1 = J[k][1];
+            snap_t a = jump(1000, s0, 8), n = jump(1000 + (s1 - s0) * 1000 + jitter, s1, 8);
+            for (double t = 0.02; t < 1; t += 0.02) {
+                interp_out_t o = between(a, n, t);
+                CHECK(fabsf(o.pos[2] - jump_z(o.pos[0] / 8)) < 0.01f, "jump %.1f..%.1f %+d ms: z %.3f at x %.3f, want %.3f", s0, s1, jitter,
+                      o.pos[2], o.pos[0], jump_z(o.pos[0] / 8));
+                float off = fabsf(o.pos[2] - (a.pos[2] + (n.pos[2] - a.pos[2]) * (float)t));
+                CHECK(o.reported == (off <= 0.01f) || fabsf(off - 0.01f) < 1e-3f, "%.3f off the line: reported %d", off, o.reported);
+                /* the same jump along a diagonal */
+                snap_t da = a, dn = n;
+                da.pos[1] = da.pos[0] *= 0.6f; dn.pos[1] = dn.pos[0] *= 0.6f; da.vel[1] = da.vel[0] *= 0.6f; dn.vel[1] = dn.vel[0] *= 0.6f;
+                interp_out_t q = between(da, dn, t);
+                CHECK(fabsf(q.pos[2] - o.pos[2]) < 0.002f, "diagonal: z %.3f, along x %.3f", q.pos[2], o.pos[2]);
+            }
+        }
+    /* straight up: no way, so the time in the air is the gap's */
+    snap_t a = jump(1000, 0.2f, 0), n = jump(1500, 0.7f, 0), g = jump(1900, 1.1f, 0), g0 = jump(600, -0.2f, 0);
+    for (double t = 0.02; t < 1; t += 0.02) {
+        interp_out_t o = between(a, g, t);
+        CHECK(fabsf(o.pos[2] - jump_z(0.2f + 0.9f * (float)t)) < 0.01f, "straight up, landing: t %.2f z %.3f", t, o.pos[2]);
+        o = between(g0, n, t);                          /* g0 stands: the ring retimes it to 50 ms before n */
+        CHECK(o.pos[2] == 0 || t > 0.9, "a stand before a jump: t %.2f z %.3f", t, o.pos[2]);
+    }
+}
+
+/* Jumps and falls whose two ends aren't level. */
+static void test_flight_between_heights(void)
+{
+    /* onto a crate, z 2: down on it at 0.643 s, not through its side at the way up nor below its top after that */
+    float land = (UP + sqrtf(UP * UP - 128)) / 32;
+    snap_t a = jump(1000, 0.3f, 8), n = mk(1500, 6.4f, 0, 2, 8, 0, 0, 0);
+    for (double t = 0.02; t < 1; t += 0.02) {
+        interp_out_t o = between(a, n, t);
+        float s = o.pos[0] / 8, want = s < land ? jump_z(s) : 2;
+        CHECK(fabsf(o.pos[2] - want) < 0.01f, "onto a crate: z %.3f at %.3f s, want %.3f", o.pos[2], s, want);
+    }
+    /* up a wall no jump reaches: no step at either end */
+    a = jump(1000, 0.05f, 8); n = mk(1500, 4.4f, 0, 6, 8, 0, 0, 0);
+    float last = a.pos[2];
+    for (double t = 0.01; t < 1; t += 0.01) {
+        interp_out_t o = between(a, n, t);
+        CHECK(fabsf(o.pos[2] - last) < 0.2f, "up a wall: from %.3f to %.3f", last, o.pos[2]);
+        last = o.pos[2];
+    }
+    CHECK(fabsf(last - 6) < 0.2f, "up a wall: ends at %.3f", last);
+    /* off an edge at x = 1.6, 0.2 s after a: the mode stays 0 (or 1, crouched) */
+    for (int mode = 0; mode <= 1; mode++) {
+        a = with_mode(mk(1000, 0, 0, 10, 8, 0, 0, 0), mode);
+        n = with_mode(mk(1600, 4.8f, 0, 10 - 2.56f, 8, 0, -12.8f, 0), mode);
+        for (double t = 0.02; t < 1; t += 0.02) {
+            interp_out_t o = between(a, n, t);
+            float s = o.pos[0] / 8 - 0.2f, want = s > 0 ? 10 - 16 * s * s : 10;
+            CHECK(fabsf(o.pos[2] - want) < 0.02f, "off an edge, mode %d: z %.3f at x %.3f, want %.3f", mode, o.pos[2], o.pos[0], want);
+        }
+    }
+}
+
+/* Flights that don't fit their two ends: no step at either end, and never far above both. */
+static void test_flights_that_do_not_fit(void)
+{
+    static const struct { const char *what; snap_t a, n; float top; } K[] = {
+        { "off an edge against a wall", { 1000, { 0, 0, 10 }, { 8, 0, 0 }, 0, 0, 0 }, { 1500, { 0.4f, 0, 7.44f }, { 8, 0, -12.8f }, 0, 0, 0 }, 0.01f },
+        { "two jumps, the second from higher up", { 1000, { 0, 0, 0.2f }, { 8, 0, 13 }, 0, 0, 6 }, { 1600, { 4, 0, 2.5f }, { 8, 0, 12 }, 0, 0, 6 }, 0.01f },
+        { "a step down, then a jump", { 1000, { 0, 0, 4 }, { 8, 0, 0 }, 0, 0, 0 }, { 1500, { 4, 0, 3 }, { 8, 0, 10 }, 0, 0, 6 }, 0.01f },
+        { "falling, then up a step", { 1000, { 0, 0, 3 }, { 8, 0, -10 }, 0, 0, 0 }, { 1500, { 4, 0, 4 }, { 8, 0, 0 }, 0, 0, 0 }, 0.01f },
+        { "at a crate and up on it", { 1000, { 0, 0, 0.63f }, { 8, 0, 11.8f }, 0, 0, 6 }, { 1500, { 0.5f, 0, 2 }, { 0, 0, 0 }, 0, 0, 0 }, 0.01f },
+        { "a jump, then a climb", { 1000, { 0, 0, 0.63f }, { 8, 0, 11.8f }, 0, 0, 6 }, { 1600, { 8, 0, 4 }, { 8, 0, 0 }, 0, 0, 0 }, 0.01f },
+        { "a low ceiling", { 1000, { 0, 0, 0.63f }, { 8, 0, 11.8f }, 0, 0, 6 }, { 1250, { 2, 0, 0.3f }, { 8, 0, -6.7f }, 0, 0, 6 }, 0.01f },
+        { "stopped short by a wall", { 1000, { 0, 0, 0.63f }, { 8, 0, 11.8f }, 0, 0, 6 }, { 1500, { 1.6f, 0, 0 }, { 0, 0, 0 }, 0, 0, 0 }, 0.01f },
+        { "a landing, the way a little short", { 1000, { 0, 0, 1.18f }, { 8, 0, 10.2f }, 0, 0, 6 }, { 1500, { 5.6f, 0, 0 }, { 8, 0, 0 }, 0, 0, 0 }, 2.0f },
+        { "a jump at a wall, no way", { 1000, { 0, 0, 1.18f }, { 8, 0, 10.2f }, 0, 0, 6 }, { 1800, { 0, 0, 0 }, { 8, 0, 0 }, 0, 0, 0 }, 2.0f } };
+    for (unsigned k = 0; k < sizeof K / sizeof *K; k++) {
+        float hi = fmaxf(K[k].a.pos[2], K[k].n.pos[2]) + K[k].top, last = K[k].a.pos[2];
+        for (double t = 0.002; t < 1; t += 0.002) {
+            interp_out_t o = between(K[k].a, K[k].n, t);
+            CHECK(fabsf(o.pos[2] - last) < 0.06f && o.pos[2] < hi, "%s: t %.3f z %.3f after %.3f", K[k].what, t, o.pos[2], last);
+            CHECK(K[k].top > 1 || o.reported, "%s: straight, but a guess at t %.3f", K[k].what, t);
+            last = o.pos[2];
+        }
+        CHECK(fabsf(K[k].n.pos[2] - last) < 0.06f, "%s: ends at %.3f, want %.3f", K[k].what, last, K[k].n.pos[2]);
+    }
+    /* the top 0.05 under the edge (rounding): still a flight; 0.2 under: straight */
+    interp_out_t o = between(mk(1000, 0, 0, 10, 8, 0, 0, 0), mk(1600, 4.8f, 0, 9.95f - 2.56f, 8, 0, -12.8f, 0), 0.6);
+    CHECK(fabsf(o.pos[2] - 9.54f) < 0.01f && !o.reported, "0.05 short of the edge: %.3f", o.pos[2]);
+    o = between(mk(1000, 0, 0, 10, 8, 0, 0, 0), mk(1600, 4.8f, 0, 9.8f - 2.56f, 8, 0, -12.8f, 0), 0.6);
+    CHECK(fabsf(o.pos[2] - (10 - 0.6f * 2.76f)) < 1e-3f && o.reported, "0.2 short of the edge: %.3f", o.pos[2]);
+    for (double t = 0.002, last = 10; t < 1; t += 0.002) {
+        o = between(mk(1000, 0, 0, 10, 8, 0, 0, 0), mk(1600, 4.8f, 0, 9.95f - 2.56f, 8, 0, -12.8f, 0), t);
+        CHECK(fabs(o.pos[2] - last) < 0.07, "0.05 short of the edge: from %.3f to %.3f", last, o.pos[2]);
+        last = o.pos[2];
+    }
+    /* both ends on the way up, the heights 0.01 off: still the flight */
+    for (int k = -1; k <= 1; k++) {
+        snap_t up = jump(1300, 0.35f, 8);
+        up.pos[2] += 0.01f * k;
+        o = between(jump(1000, 0.05f, 8), up, 0.5);
+        CHECK(fabsf(o.pos[2] - jump_z(0.2f)) < 0.02f, "on the way up, %+d: z %.3f, want %.3f", k, o.pos[2], jump_z(0.2f));
+    }
+    /* ends 1.2 above the next snapshot: bent; 1.3: straight */
+    for (int k = 0; k < 2; k++) {
+        float z = jump_z(0.6f) - (k ? 1.3f : 1.2f);
+        o = between(jump(1000, 0.2f, 8), mk(1400, 4.8f, 0, z, 8, 0, 0, 0), 0.5);
+        float want = k ? (jump_z(0.2f) + z) / 2 : jump_z(0.4f) - 0.6f;
+        CHECK(fabsf(o.pos[2] - want) < 0.01f && o.reported == k, "ends %.1f above: z %.3f, want %.3f", k ? 1.3 : 1.2, o.pos[2], want);
+    }
+}
+
+/* What crosses a gap straight: short gaps, other modes, another jump in between; and the limits of the time in the air. */
+static void test_straight_gaps(void)
+{
+    interp_out_t o = between(jump(1000, 0.1f, 8), jump(1100, 0.29f, 8), 0.5);
+    CHECK(fabsf(o.pos[2] - (jump_z(0.1f) + jump_z(0.29f)) / 2) < 1e-4f && o.reported, "100 ms: z %.3f", o.pos[2]);
+    o = between(jump(1000, 0.1f, 8), jump(1101, 0.29f, 8), 0.5);
+    CHECK(fabsf(o.pos[2] - jump_z(0.195f)) < 0.01f && !o.reported, "101 ms: z %.3f", o.pos[2]);
+    static const int M[] = { 2, 3, 7, 10 };              /* swimming, climbing, dead, mantling */
+    for (int k = 0; k < 4; k++) {
+        snap_t a = jump(1000, 0.1f, 8), n = jump(1600, 0.7f, 8);
+        float mid = (a.pos[2] + n.pos[2]) / 2;           /* the flight: 2.8 */
+        o = between(a, with_mode(n, M[k]), 0.5);
+        CHECK(fabsf(o.pos[2] - mid) < 1e-4f, "from the air into mode %d: z %.3f", M[k], o.pos[2]);
+        o = between(with_mode(a, M[k]), n, 0.5);
+        CHECK(fabsf(o.pos[2] - mid) < 1e-4f, "mode %d into the air: z %.3f", M[k], o.pos[2]);
+    }
+    /* a run down a slope is no fall */
+    o = between(mk(1000, 0, 0, 10, 11, 0, -2.75f, 0), mk(1400, 4.4f, 0, 8.9f, 11, 0, -2.75f, 0), 0.5);
+    CHECK(fabsf(o.pos[2] - 9.45f) < 1e-3f, "down a slope: z %.3f", o.pos[2]);
+    /* in the air at both ends for more than twice the gap: a ceiling took the climb */
+    for (int k = 0; k < 2; k++) {
+        o = between(with_mode(mk(1000, 0, 0, 1, 8, 0, 12, 0), 6), with_mode(mk(k ? 1240 : 1260, 2, 0, 1, 8, 0, -4, 0), 6), 0.5);
+        CHECK(fabsf(o.pos[2] - 1) < 1e-4f, "ceiling %d: z %.3f", k, o.pos[2]);
+    }
+    o = between(jump(1000, 0.2f, 8), jump(1150, 0.45f, 8), 0.5);
+    CHECK(fabsf(o.pos[2] - jump_z(0.325f)) < 0.01f, "0.25 s of flight in 0.15 s: z %.3f", o.pos[2]);
+    o = between(jump(1000, 0.2f, 8), jump(1120, 0.45f, 8), 0.5);
+    CHECK(fabsf(o.pos[2] - (jump_z(0.2f) + jump_z(0.45f)) / 2) < 1e-4f, "0.25 s of flight in 0.12 s: z %.3f", o.pos[2]);
+    /* falling, then rising: landed and jumped again */
+    o = between(jump(1000, 0.7f, 8), jump(1500, 0.2f, 8), 0.5);
+    CHECK(fabsf(o.pos[2] - (jump_z(0.7f) + jump_z(0.2f)) / 2) < 1e-4f, "another jump: z %.3f", o.pos[2]);
+    /* 8 units run, then a jump at 1.2 u/s: the way would take 6.7 s, twice the gap at most: at 0.8 of it 0.2 s before n */
+    snap_t n = jump(1500, 0.3f, 1.2f);
+    n.pos[0] = 8;
+    o = between(mk(1000, 0, 0, 0, 8, 0, 0, 0), n, 0.8);
+    CHECK(fabsf(o.pos[2] - jump_z(0.1f)) < 0.01f, "slow in the air: z %.3f, want %.3f", o.pos[2], jump_z(0.1f));
+    /* under 1 u/s the way says nothing: the gap's own time, 0.1 s before n */
+    n = jump(1500, 0.3f, 0.9f);
+    n.pos[0] = 8;
+    o = between(mk(1000, 0, 0, 0, 8, 0, 0, 0), n, 0.8);
+    CHECK(fabsf(o.pos[2] - jump_z(0.2f)) < 0.01f, "barely moving in the air: z %.3f, want %.3f", o.pos[2], jump_z(0.2f));
+}
+
+/* Past the newest snapshot in the air: on along the flight at full speed, down to the ground they left at most. */
+static void test_extrapolation_in_the_air(void)
+{
+    interp_out_t o = extrap(jump(0, 0, 8), jump(50, 0.05f, 8), 60);
+    CHECK(o.mode == 1 && fabsf(o.pos[0] - 0.88f) < 1e-3f && fabsf(o.pos[2] - jump_z(0.11f)) < 1e-3f && !o.reported, "rise: %.3f %.3f", o.pos[0], o.pos[2]);
+    CHECK(fabsf(o.vel[0] - 8) < 1e-3f && fabsf(o.vel[2] - (UP - 32 * 0.11f)) < 1e-3f, "rise: velocity %.2f %.2f", o.vel[0], o.vel[2]);
+    o = extrap(jump(0, 0, 8), jump(50, 0.05f, 8), 400);
+    CHECK(o.mode == 2 && fabsf(o.pos[2] - jump_z(0.15f)) < 1e-3f && at_speed(&o) == 0 && !o.reported, "held: mode %d z %.3f", o.mode, o.pos[2]);
+    /* straight up, and up along a wall at x = 0 */
+    o = extrap(jump(0, 0, 0), jump(50, 0.05f, 0), 60);
+    CHECK(o.pos[0] == 0 && fabsf(o.pos[2] - jump_z(0.11f)) < 1e-3f && !o.reported, "straight up: %.3f %.3f", o.pos[0], o.pos[2]);
+    o = extrap(with_mode(mk(0, 0, 0, 1, -9.9f, 4.8f, 10, 0), 6), with_mode(mk(50, 0, 0.24f, 1.46f, -9.9f, 4.8f, 8.4f, 0), 6), 60);
+    CHECK(fabsf(o.pos[0]) < 1e-4f && fabsf(o.pos[1] - 0.528f) < 1e-3f, "jump along a wall: %.3f %.3f", o.pos[0], o.pos[1]);
+    /* the fall of a jump whose start is known: stops at the height of that ground and goes on along it */
+    interp_t b; interp_reset(&b);
+    snap_t s[] = { mk(0, -3, 0, -5, 8, 0, 0, 0), jump(50, 0, 8), jump(700, 0.65f, 8), jump(800, 0.75f, 8) };
+    s[0].pos[2] = -5;                                    /* older ground, lower: doesn't count */
+    for (int i = 0; i < 4; i++) interp_push(&b, &CFG, &s[i]);
+    interp_sample(&b, &CFG, 850 + interp_delay(&b, &CFG), &o);
+    CHECK(o.mode == 1 && fabsf(o.pos[2] - jump_z(0.8f)) < 2e-3f && fabsf(o.pos[0] - 6.4f) < 2e-3f && o.vel[2] < -12, "falling: %.3f %.3f", o.pos[0], o.pos[2]);
+    interp_reset(&b);
+    for (int i = 0; i < 4; i++) interp_push(&b, &CFG, &s[i]);
+    interp_sample(&b, &CFG, 895 + interp_delay(&b, &CFG), &o);
+    CHECK(o.mode == 1 && o.pos[2] == 0 && o.vel[2] == 0 && fabsf(o.pos[0] - 6.76f) < 2e-3f && !o.reported, "at the ground: %.3f %.3f vz %.1f", o.pos[0], o.pos[2],
+          o.vel[2]);
+    /* a ring of two; walking off a small edge, the mode changes in the fall */
+    o = extrap(jump(0, 0, 8), with_mode(mk(50, 0.4f, 0, 0.5f, 8, 0, -10, 0), 6), 60);
+    CHECK(o.pos[2] == 0 && fabsf(o.pos[0] - 0.88f) < 1e-3f, "ring of two: %.3f %.3f", o.pos[0], o.pos[2]);
+    snap_t w[] = { mk(0, 0, 0, 0, 8, 0, 0, 0), mk(50, 0.4f, 0, 0.3f, 8, 0, -5, 0), with_mode(mk(100, 0.8f, 0, 0.5f, 8, 0, -10, 0), 6) };
+    interp_reset(&b);
+    for (int i = 0; i < 3; i++) interp_push(&b, &CFG, &w[i]);
+    interp_sample(&b, &CFG, 160 + interp_delay(&b, &CFG), &o);
+    CHECK(o.pos[2] == 0, "a fall isn't ground: %.3f", o.pos[2]);
+    o = extrap(mk(0, 0, 0, 0, 8, 0, -5, 0), with_mode(mk(50, 0.4f, 0, 0.5f, 8, 0, -10, 0), 6), 60);
+    CHECK(o.pos[2] == 0.5f, "nor is one at the start: %.3f", o.pos[2]);
+    /* ground, a ladder, a jump off it: that ground is too far down to count */
+    w[1] = with_mode(mk(50, 0, 0, 5, 0, 0, 5, 0), 3); w[2] = with_mode(mk(100, 0.4f, 0, 5.2f, 8, 0, -12, 0), 6);
+    interp_reset(&b);
+    for (int i = 0; i < 3; i++) interp_push(&b, &CFG, &w[i]);
+    interp_sample(&b, &CFG, 160 + interp_delay(&b, &CFG), &o);
+    CHECK(o.pos[2] == 5.2f && o.pos[0] == 0.4f, "off a ladder: %.3f %.3f", o.pos[0], o.pos[2]);
+    /* below that ground already (jumped off an edge), or no ground known: stay */
+    o = extrap(jump(0, 0, 8), with_mode(mk(50, 0.4f, 0, -1, 8, 0, -15, 0), 6), 60);
+    CHECK(o.pos[0] == 0.4f && o.pos[2] == -1 && at_speed(&o) == 0 && o.reported, "below the start: %.3f %.3f", o.pos[0], o.pos[2]);
+    o = extrap(jump(0, 0.6f, 8), jump(50, 0.65f, 8), 60);
+    CHECK(o.pos[2] == jump_z(0.65f) && at_speed(&o) == 0 && o.reported, "ground unknown: %.3f %.3f", o.pos[0], o.pos[2]);
+    /* near the top with no ground known: level, not down */
+    o = extrap(jump(0, 0.4f, 8), jump(50, 0.45f, 8), 60);
+    CHECK(o.pos[2] == jump_z(0.45f) && fabsf(o.pos[0] - 4.08f) < 1e-3f && !o.reported, "top: %.3f %.3f", o.pos[0], o.pos[2]);
 }
 
 /* reported = a place the sender was at: what the avatar may be put at although its body doesn't fit there. */
@@ -457,7 +712,13 @@ static void test_place_refused(void)
 int main(void)
 {
     test_extrapolation_follows_the_path();
-    test_no_extrapolation_while_falling();
+    test_extrapolation_up_and_down();
+    test_jump_inside_a_gap();
+    test_flight_between_heights();
+    test_flights_that_do_not_fit();
+    test_straight_gaps();
+    test_extrapolation_in_the_air();
+    test_no_extrapolation();
     test_reported();
     test_place_refused();
     test_loss_does_not_freeze();

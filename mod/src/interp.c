@@ -15,8 +15,15 @@ static float dist3(const float *a, const float *b)
 
 #define REST_SPEED 0.05f   /* u/s: slower is standing (send_rule.h's threshold) */
 #define DELAY_SLEW 0.1     /* the delay changes by at most this share of the elapsed time */
-#define FALL_SPEED 4.0f    /* u/s down: faster is a fall, which may end at any moment (a run down a 1:4 slope: 2.8) */
+#define FALL_SPEED 4.0f    /* u/s down: faster is a fall (a run down a 1:4 slope: 2.8) */
 #define STEP_MIN 0.01f     /* two snapshots closer than this show no direction */
+#define GRAVITY 32.0f      /* u/s^2 (measured: jumps and walks off an edge alike) */
+#define MODE_JUMP 6
+#define TOP_MISS 0.1f      /* a flight whose top or end is this little under a height reached it (rounding, a small step) */
+#define BEND_MAX 1.25f     /* a flight that ends further above its other end was cut short: a ceiling, a wall (recorded jumps
+                            * with a turn in the air: up to 1.19) */
+#define SLOWING 1.25       /* on the ground a guess would stop after this many max_extrap_ms: 60 ms of way in 100 ms (the default), so
+                            * that it stays within 0.5 of the arc of a runner (11 u/s) who has just jumped (13.4 u/s up) */
 
 static int moving(const snap_t *s)
 {
@@ -96,21 +103,76 @@ static double slewed_delay(interp_t *b, const interp_cfg_t *c, double now_ms)
     return d;
 }
 
-/* The velocity to extrapolate with past `last`: the part of its velocity along the step from `prev`. The heartbeat's
+/* In the air: jumping, or walking or crouching off an edge (the mode stays 0 or 1). Swimming, climbing and mantling
+ * are neither in the air nor on the ground: gravity doesn't move them. */
+static int airborne(const snap_t *s) { return s->mode == MODE_JUMP || (s->mode <= 1 && s->vel[2] < -FALL_SPEED); }
+static int grounded(const snap_t *s) { return s->mode <= 1 && !airborne(s); }
+
+/* Height `s` seconds into a flight that leaves z0 at `up` u/s, where the player is at z1 after `d` seconds. If the flight came down
+ * to z1 before that, they have stood on z1 since. If it ends near z1 (TOP_MISS under to BEND_MAX above), it is bent to z1. If it doesn't fit
+ * (still below z1, or cut short), nobody knows: straight. Time may run backwards (up = -velocity). */
+static float flight_z(float z0, float up, float z1, float s, float d)
+{
+    float z = z0 + up * s - GRAVITY / 2 * s * s, end = z0 + up * d - GRAVITY / 2 * d * d;
+    float over = z0 + up * up / (2 * GRAVITY) - z1;      /* the top of the flight above z1 */
+    if (over > -TOP_MISS) {
+        float land = (up + sqrtf(2 * GRAVITY * fmaxf(over, 0))) / GRAVITY;
+        if (land >= 0 && land <= d) return s < land ? z : z1;
+    }
+    if (end >= z1 - TOP_MISS && end - z1 <= BEND_MAX) return z + (z1 - end) * s / d;
+    return z0 + (z1 - z0) * s / d;
+}
+
+/* The height at share t of the way from a to n. A gap that hides a part of a jump or a fall isn't crossed straight: the
+ * airborne snapshot's velocity and gravity say how the player probably got there. The time in the air comes from the
+ * snapshots (jitter shifts their receive times): the change of the climb, or the way at the level velocity. */
+static float height(const interp_cfg_t *c, const snap_t *a, const snap_t *n, float t)
+{
+    float line = a->pos[2] + (n->pos[2] - a->pos[2]) * t, gap = (float)((n->t_ms - a->t_ms) / 1000.0), d = gap;
+    int a_air = airborne(a), n_air = airborne(n);
+    if (n->t_ms - a->t_ms <= 2 * c->nominal_gap_ms) return line;
+    if (a_air && n_air) {
+        d = (a->vel[2] - n->vel[2]) / GRAVITY;           /* not above 0: another jump. Far over the gap: a ceiling */
+        return d > 0 && d <= 2 * gap ? flight_z(a->pos[2], a->vel[2], n->pos[2], t * d, d) : line;
+    }
+    if (!(a_air && grounded(n)) && !(n_air && grounded(a))) return line;
+    const float *v = a_air ? a->vel : n->vel;
+    float way = hypotf(n->pos[0] - a->pos[0], n->pos[1] - a->pos[1]), speed = hypotf(v[0], v[1]);
+    if (speed > 1 && way > STEP_MIN) d = fminf(way / speed, 2 * gap);
+    return a_air ? flight_z(a->pos[2], v[2], n->pos[2], t * d, d) : flight_z(n->pos[2], -v[2], a->pos[2], (1 - t) * d, d);
+}
+
+/* The velocity to go on with past `last`: the part of its velocity along the step from `prev`. The heartbeat's
  * velocity is what the player's legs push, not where they go: along a wall it points into the wall. The step's height counts only if
- * the velocity still goes that way (not after a landing). No step, a turn back or a fall (the floor is unknown): 0, the
- * player stays where they last were. */
+ * the velocity still goes that way (not after a landing), and not in the air (air_guess() does the height). No step, a turn
+ * back or a body that falls in another mode: 0, the player stays where they last were. */
 static void extrap_vel(const snap_t *prev, const snap_t *last, float v[3])
 {
     float d[3], dd = 0, dv = 0;
     for (int k = 0; k < 3; k++) {
         d[k] = last->pos[k] - prev->pos[k];
-        if (k == 2 && d[k] * last->vel[k] <= 0) d[k] = 0;
+        if (k == 2 && (d[k] * last->vel[k] <= 0 || airborne(last))) d[k] = 0;
         dd += d[k] * d[k];
         dv += d[k] * last->vel[k];
     }
-    int go = dd > STEP_MIN * STEP_MIN && dv > 0 && last->vel[2] >= -FALL_SPEED;
+    int go = dd > STEP_MIN * STEP_MIN && dv > 0 && (airborne(last) || last->vel[2] >= -FALL_SPEED);
     for (int k = 0; k < 3; k++) v[k] = go ? d[k] * dv / dd : 0;
+}
+
+/* Where a player in the air is `s` seconds past the newest snapshot: on their flight, but not below the ground it began
+ * on. `v` = the level velocity in, the velocity then out. With no such ground below them (off an edge, off a ladder) a fall
+ * may end at any moment: they stay, or near the top of a jump go on level. */
+static void air_guess(const interp_t *b, const snap_t *last, float s, float v[3], float pos[3])
+{
+    float floor = last->pos[2];
+    int i = b->count - 2;
+    while (i > 0 && airborne(cat(b, i))) i--;
+    if (grounded(cat(b, i))) floor = fminf(floor, cat(b, i)->pos[2]);
+    if (last->vel[2] < -FALL_SPEED && floor == last->pos[2]) { v[0] = v[1] = v[2] = 0; return; }
+    for (int k = 0; k < 2; k++) pos[k] += v[k] * s;
+    pos[2] += last->vel[2] * s - GRAVITY / 2 * s * s;
+    v[2] = last->vel[2] - GRAVITY * s;
+    if (pos[2] <= floor) { pos[2] = floor; v[2] = 0; }
 }
 
 int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_t *o)
@@ -137,12 +199,21 @@ int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_
         if (ex > c->max_extrap_ms) { ex = c->max_extrap_ms; o->mode = 2; }
         float v[3];
         extrap_vel(cat(b, b->count - 2), last, v);
+        memcpy(o->pos, last->pos, sizeof o->pos);
+        if (airborne(last)) {
+            air_guess(b, last, (float)(ex / 1000.0), v, o->pos);
+        } else {
+            /* Slow down: a silence this long mostly hides a stop, a jump or a crouch (sent guaranteed, so it
+             * comes a round trip late and holds up all behind it), not a player who runs on. */
+            float left = c->max_extrap_ms > 0 ? (float)(1 - ex / (SLOWING * c->max_extrap_ms)) : 0;
+            for (int k = 0; k < 3; k++) {
+                o->pos[k] += v[k] * (float)(ex / 1000.0) * (1 + left) / 2;
+                v[k] *= left;
+            }
+        }
         for (int k = 0; k < 3; k++) {
-            /* No gravity here: players in the air send at full rate, and a gravity term is what
-             * sinks the stock prediction into floors. */
-            o->pos[k] = last->pos[k] + v[k] * (float)(ex / 1000.0);
             o->vel[k] = o->mode == 2 ? 0.0f : v[k];
-            if (v[k] != 0) o->reported = 0;
+            if (o->pos[k] != last->pos[k]) o->reported = 0;
         }
         o->heading = last->heading;
         return 1;
@@ -155,6 +226,9 @@ int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_
                 o->pos[k] = a->pos[k] + (n->pos[k] - a->pos[k]) * t;
                 o->vel[k] = a->vel[k] + (n->vel[k] - a->vel[k]) * t;
             }
+            float z = height(c, a, n, t);
+            if (fabsf(z - o->pos[2]) > PLACE_MISS) o->reported = 0;   /* a guess too: never placed into a ceiling */
+            o->pos[2] = z;
             o->heading = lerp_heading(a->heading, n->heading, t);
             o->mode = 0;
             return 1;

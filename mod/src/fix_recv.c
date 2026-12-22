@@ -72,6 +72,7 @@ static void pre(uint8_t *rg, double now, int new_hb, steer_info_t *si)
         memcpy(s.vel, rg + RG_INFO + HB_VEL, 12);
         s.heading = FLD(rg, RG_INFO + HB_HEADING, uint16_t);
         s.relobj = FLD(rg, RG_RELOBJ, int32_t);
+        s.mode = FLD(rg, RG_INFO + HB_MODE, uint8_t);
         interp_push(&st->buf, &ic, &s);
         classify_sender(st, rg, now);
     }
