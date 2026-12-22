@@ -37,7 +37,7 @@ recorded maxima of the old DLL's runs: 0.63, 1.31, 0.44.)
 ## Worse than before (Observed)
 - **The catch-up step after a long hold is bigger**: the avatar waited on the floor and then appears on the arc. Over the 17 runs the largest step beyond
   the player's own went from 2.65 to 3.68 (at 10 % loss 1.19 to 1.74). In 4 of the 9 runs of this day (gaps of 646 to 990 ms) one step was over 3 units (3.46 to 3.76), which `jumps_gt3`
-  counts; the older DLLs' runs had none (2.75 at most). At 10 % loss: none in the runs so far. Catching up at a bounded rate is refine item 9b.
+  counts; the older DLLs' runs had none (2.75 at most). At 10 % loss: none in the runs so far. Catching up at a bounded rate is refine item 9c.
 - A player who simply runs on through a gap is shown further behind at its end (simulated, 10 % loss with extra bursts removed: mean error 0.56 → 0.66).
 
 ## Test mission, drops and mantles (`ZONES=SF,M fm_remote.sh fixed`, localhost, Observed)

@@ -136,6 +136,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [recv_fix no longer stutters on loss and jitter (2026-12-20, `d342b7b6…`, refine item 5b)](results/2026-12-20-recv-fix-loss-stutter.md)
 - [recv_fix places avatars where the sender was, and no longer guesses into walls (2026-12-20, `494c8be5…`, refine item 5ca)](results/2026-12-20-placement-fallback.md)
 - [recv_fix keeps to the arc of a jump when heartbeats are lost (2026-12-22, `11d483b7…`, refine item 5cb)](results/2026-12-22-jumps-across-a-gap.md)
+- [Bursts, stalls, blackouts, unequal links and lifts under loss: stock and fixed (2026-12-22, `f4b3c4ec…`, refine item 9b)](results/2026-12-22-harder-network.md)
 - [Forced stops, relobj changes and ends of turns go guaranteed; the offset band (2026-12-15, `d218d033…`, refine item 7b)](results/2026-12-15-guaranteed-forced-sends.md)
 - [A netsim that behaves like the game's transport; stock and fixed baselines under loss (2026-12-15, `bbd217a4…`, refine item 9a)](results/2026-12-15-realistic-netsim.md)
 
