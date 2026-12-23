@@ -2,7 +2,7 @@
 
 T2_TEST_DIR points at a temporary folder that plays the lanes; nothing outside it is touched except
 results/lanes/, which keep_evidence writes to (the test redirects RESULTS too)."""
-import glob, json, os, re, shutil, subprocess, sys, tempfile, unittest
+import contextlib, glob, io, json, os, re, shutil, subprocess, sys, tempfile, unittest
 
 TMP = tempfile.mkdtemp()
 os.environ['T2_TEST_DIR'] = TMP
@@ -603,7 +603,10 @@ class Lanes(unittest.TestCase):
         self.assertFalse(lanes.launch('host', 'client1'))                       # the second lane's old log counts
         self.assertEqual(started, [])
         os.remove(f'{TMP}/client1/T2MPFix.log')
-        self.assertFalse(lanes.launch('host'))                                  # no log ever: QA channel not ready
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertFalse(lanes.launch('host'))                              # no log ever: QA channel not ready
+        self.assertIn('did not load our dinput.dll', out.getvalue())
         self.assertEqual(len(started), 1)
 
     def test_cli_exit_codes(self):

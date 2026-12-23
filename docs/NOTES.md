@@ -100,7 +100,7 @@ it (see "Normal quit and DLL lifetime").
      see "Sender classification by seq rate"): per remote player, buffer received states (receive time, pos, vel, heading) and show the
      state at now − delay (delay = 1.5 × mean gap + 2 × jitter, clamped 60..300 ms, changing by at most 10 % of the elapsed time; a gap over 150 ms counts
      as a stand only after a snapshot at rest; across a gap over 100 ms a jump or a fall follows gravity from the airborne end's
-     velocity). The interpolated state is written into the ghost's prediction block and flag 0x200000 makes the
+     velocity; after a hold, and where heartbeats are missing, it catches up along the path at 30 units/s at most). The interpolated state is written into the ghost's prediction block and flag 0x200000 makes the
      stock steer code warp there. Past the newest state the avatar goes on for at most 100 ms along the last step, not along the heartbeat's
      velocity (along a wall that points into it), slowing down; in the air along the flight, not below the ground it began on. If the warp refused (the avatar's body doesn't fit: its one
      sphere stays at standing height when the player crouches) a place the sender reported, not relative to a lift, `0x559c30`
@@ -136,6 +136,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [recv_fix no longer stutters on loss and jitter (2026-12-20, `d342b7b6…`, refine item 5b)](results/2026-12-20-recv-fix-loss-stutter.md)
 - [recv_fix places avatars where the sender was, and no longer guesses into walls (2026-12-20, `494c8be5…`, refine item 5ca)](results/2026-12-20-placement-fallback.md)
 - [recv_fix keeps to the arc of a jump when heartbeats are lost (2026-12-22, `11d483b7…`, refine item 5cb)](results/2026-12-22-jumps-across-a-gap.md)
+- [After an outage the avatar runs after its player instead of hopping (2026-12-23, `a847b852…`, refine item 9c)](results/2026-12-23-catch-up-after-an-outage.md)
 - [Bursts, stalls, blackouts, unequal links and lifts under loss: stock and fixed (2026-12-22, `f4b3c4ec…`, refine item 9b)](results/2026-12-22-harder-network.md)
 - [Forced stops, relobj changes and ends of turns go guaranteed; the offset band (2026-12-15, `d218d033…`, refine item 7b)](results/2026-12-15-guaranteed-forced-sends.md)
 - [A netsim that behaves like the game's transport; stock and fixed baselines under loss (2026-12-15, `bbd217a4…`, refine item 9a)](results/2026-12-15-realistic-netsim.md)

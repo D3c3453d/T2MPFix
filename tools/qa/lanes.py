@@ -534,7 +534,11 @@ def launch(*lanes):
                 break
             time.sleep(0.5)
         else:
-            print(f'FAIL {lane}: QA channel not ready'); ok = False; continue
+            # no log at all: Windows loaded its own dinput.dll. WSL's service starts programs with the PreferSystem32 image-load
+            # policy when the shell has no WSL_INTEROP (an SSH session; WSL 3.0.5, Observed 2026-12-23); from a wsl.exe terminal not
+            print(f'FAIL {lane}: QA channel not ready' + ('' if os.path.exists(log) else
+                  ' (no T2MPFix.log: the game did not load our dinput.dll; is WSL_INTEROP set to a wsl.exe session\'s socket?)'))
+            ok = False; continue
         place(lane)
         qa(lane, 'restore; activate')
     print('launched', lanes)

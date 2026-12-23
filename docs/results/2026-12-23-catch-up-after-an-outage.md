@@ -1,0 +1,60 @@
+# After an outage the avatar runs after its player instead of hopping (2026-12-23, refine item 9c)
+
+Build `a847b8520288ccd5…`; before and twin: `f4b3c4ec5fc46713…`. Two instances on one idle PC, the host's view of client1 walking. Run folders are under `tools/qa/results/` (not in git).
+Evidence labels: Observed, Derived, Unknown.
+
+## The rule (`mod/src/interp.c`)
+- The path has its own clock now (`shown_ms`): normally now − delay. After a hold, and where heartbeats are missing (a hole in the sequence numbers), the avatar goes on along the path
+  at most at **30 units/s** (`CATCH_UP`; a player runs at 11), or at the speed the player had there if that is higher (a long fall), until it is back at now − delay.
+  Way missed / 19 s: 12 units take 0.6 s (Derived).
+- If the place where it should be is within one frame's reach, it goes there at once: a player who came back to where the avatar stands costs no catch-up.
+- A snapshot that arrives while the avatar stands on a guess: it goes on from the point of the new stretch nearest to where it stands.
+- As before: more than `snap_dist` (20 units) apart, or another lift or platform, starts a new path at once (after an outage as well). A short teleport with no heartbeat missing is crossed
+  within its interval.
+
+## In game (Observed)
+60±30 ms/2 % plus the outage, 120 s, `NETSIM=… run_ab.sh 120 fixed`, seeds 1 and 7. The bars were set before measuring: hop ≤ 1.5, no jump over 3, back on the path within 1.4 s. "Hop" = the largest step from
+an outage's start to 6 s after it.
+
+| Link | build | hop | jumps > 3 | back on the path, ms | path_dev max | off the path > 1, frames | frozen moving % | stops off |
+|---|---|---|---|---|---|---|---|---|
+| burst 4000:400:80 | before | **3.49, 5.54** | 1, 1 | 0, 87 | 0.12, 0.52 | 0, 0 | 3.4, 2.9 | 0, 0 |
+| | now | **1.04, 0.49** | 0, 0 | 0, 124 | 0.24, 0.86 | 0, 0 | 2.8, 3.2 | 0, 0 |
+| stall 8000:500:2000 | before | **10.18, 12.70** | 5, 4 | 110, 108 | 2.24, 5.12 | 12, 59 | 11.8, 14.6 | 0, 0 |
+| | now | **0.55, 0.44** | 0, 0 | 332, 387 | 2.53, 5.38 | 41, 128 | 11.8, 14.4 | 0, 0 |
+| blackout 25000:5000 | before | **14.87, 17.44** | 5, 3 | 310, 178 | 16.2, 16.6 | 930, 910 | 14.0, 14.1 | 2, 2 |
+| | now | **0.58, 0.58** | 0, 0 | 709, 713 | 16.5, 16.5 | 1020, 987 | 14.3, 14.2 | 3, 3 |
+
+Every quit normal, no crash dump, every frame steered by recv_fix. Two earlier builds of the same day (`4071f310…`, `5b6d22a0…`) had hops of 0.60–0.82 in six more runs (the second).
+
+**The price** (by design): the avatar is on its way for some tenths of a second where it used to be there at once, so more frames count as off the path; one more stop per blackout run is
+judged while it is still running. The way across a gap is still a straight line: what a stall held back arrives in one frame, and only the newest heartbeat of a frame is read.
+
+## The same heartbeats, old and new code (Observed, offline)
+37 stored runs replayed through both versions:
+- Localhost: identical in every frame.
+- 60±30/2 %, 150±75/10 %, 150±75/20 % (27 runs): path_dev, error at the lagged time and frozen share the same to 0.01 or better. Largest step at 10 %: 0.57–1.38 → 0.49–0.79; at 20 %: 0.61–3.76 → 0.43–1.13. The steps of 3.5–3.8
+  after a gap of two round trips with a take-off in it (6 of the 17 runs at 20 %) are gone.
+- Outages (9 runs): 2.5–17.4 → 0.54–0.83.
+
+## Regress
+`regress.sh` on `a847b852…`: **ALL PASS** (`20261223_150719…` to `_152223`). Fixed path_dev max 0.085 localhost, 0.097 at 60±30/2 %, 0.261 at 150±75/10 %; lag p95 113 / 241 / 435 ms; worst rest 0.046; largest step 0.28 / 0.54 / 0.64.
+The 0.261 is a guess in one of that run's gaps, not the new code: the old code replayed on the same heartbeats gives the same 0.261 (and a step of 1.19).
+
+## Tests and review
+- `mod/tests/test_interp.c`: bounded steps at 200, 100 and 30 fps for outages of 0.5–1.7 s, the time to catch up, a corner, a stand before the outage, a late heartbeat before the first new one, a fall faster than
+  30 units/s, more than `snap_dist`, short teleports, two heartbeats 1–3 ms apart, sequence number wrap.
+- An independent review in three rounds found six defects in earlier versions, all fixed before the final build: the search for the next place stopped too early (the avatar froze, then hopped); four around guesses (a hop when a hole
+  shows up late, from a run and from a stand; jumps and turns put at the wrong place; a delay that didn't come back); a shown time past the present. Its simulation, 500 random runs of 40 s at 30/60/100 fps: largest step beyond the bound
+  18.1 → 1.29, none stuck, longest catch-up 1.07 s.
+- Mutants of the final round: 41, of which 38 are killed and 3 equivalent.
+
+## Limits
+- The straight line across a gap is now seen for up to about 0.6 s instead of one frame, also where it cuts a corner the player ran round (Derived; the engine refused no place on it in these runs: 0 placement fallbacks in the stall and blackout runs).
+- Up to ~1.3 units in one step remain where a guess went the wrong way or a take-off is hidden in the gap (simulated; ≤ 1.04 in game).
+- The velocity handed to the engine is the player's, not the catch-up speed; the effect on the walking animation is Unknown.
+- Turning on the spot isn't bounded: after an outage the heading is there at once (Derived).
+
+## For the harness
+WSL 3.0.5 starts Windows programs with the PreferSystem32 image-load policy when the shell has no `WSL_INTEROP` (an SSH session): the game then loads Windows' own `dinput.dll` and runs without the mod (Observed: module list,
+`Get-ProcessMitigation`). `lanes.py launch` now says so. A game started from Explorer isn't affected.
