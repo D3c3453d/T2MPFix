@@ -33,7 +33,7 @@ judged off, probably while the avatar is still running (Derived). The speed erro
 ## The same heartbeats, old and new code (Observed, offline)
 37 stored runs replayed through both versions:
 - Localhost: identical in every frame.
-- 60±30/2 %, 150±75/10 %, 150±75/20 % (27 runs): path_dev, error at the lagged time and frozen share the same to 0.01 or better. Largest step at 10 %: 0.57–1.38 → 0.49–0.79; at 20 %: 0.61–3.76 → 0.43–1.13. The steps of 3.5–3.8
+- 60±30/2 %, 150±75/10 %, 150±75/20 % (27 runs): path_dev, error at the lagged time and frozen share the same to 0.01 or better (one run's frozen share 0.53 → 0.45 %). Largest step at 10 %: 0.57–1.38 → 0.49–0.79; at 20 %: 0.61–3.76 → 0.43–1.13. The steps of 3.5–3.8
   after a gap of two round trips with a take-off in it (6 of the 17 runs at 20 %) are gone.
 - Outages (9 runs): 2.5–17.4 → 0.54–0.83.
 
@@ -53,7 +53,7 @@ The 0.261 is a guess in one of that run's gaps, not the new code: the old code r
 - The straight line across a gap is now seen for up to about 0.6 s instead of one frame, also where it cuts a corner the player ran round (Derived; the engine refused no place on it in these runs: 0 placement fallbacks in the stall and blackout runs).
 - Up to ~1.3 units in one step (~2.0 for a player who changes direction all the time) remain where a guess went the wrong way or a take-off is hidden in the gap (simulated; ≤ 1.04 in game).
 - A nearly vertical jump: if the next snapshot comes during a guess in the air and lies a little to the side (0.02 units are enough), the avatar can drop back towards the start of the jump, by up to 0.77 units in one frame
-  (simulated in a later review; not seen in 41 replayed runs). `guess_on_path()` looks only at the level part of a flight. Over 32,000 random jumps at 0–11 units/s the largest step beyond the bound is still far smaller than before (0.58 against 5.04).
+  (simulated in a later review; not seen in 41 replayed runs). Fixed the same evening in `982db3a1…`: `2026-12-23-jump-on-the-spot.md`.
 - At more than ~300 fps the avatar can stand for ~2 s where a flight's height jumps by up to 0.1 at its landing: that is more than a frame's reach at 30 units/s (simulated: at 320, 500 and 1000 fps, not at 100, 200 and 290; NewDark's default
   `framerate_cap` is 100).
 - The velocity handed to the engine is the player's, not the catch-up speed; the effect on the walking animation is Unknown.

@@ -93,7 +93,7 @@ BARS = {
     'fixed_net60': merged(COMMON, FIXED, SEND_FIX, NET, NO_FALLBACK, [
         ('path_dev_max', '<', 0.5, 'healthy 0.054-0.300'),
         ('lag_ms_p95', '<', 400, 'healthy 241-242'),
-        ('speed_err_p95', '<', 4, 'healthy 2.39-2.69 (session 1: < 4)'),
+        ('speed_err_p95', '<', 4, 'healthy 2.39-2.71 (session 1: < 4)'),
         ('hb_gap_moving_max_ms', '<', 500, 'healthy 143-211'),
         ('heartbeats_per_s', '>=', 10, 'healthy 15.8-16.0'),
         ('facing_err_max', '<', 10, 'healthy 3.8-6.4 deg'),
@@ -120,14 +120,14 @@ BARS = {
         ('moving_held', '<=', 60, 'healthy 0-9, offline <= 17; one gap of two round trips: ~43 frames'),
         # guesses are judged per heartbeat gap, not in total: how many long gaps a run has is the network's doing (total
         # 9-25 in seven healthy runs, 45 in the eighth: that failed the old bar, <= 40, with interp.c unchanged)
-        ('extrap_gap_max', '<=', 11, 'healthy 3-10 (20 % loss: 9-10): 100 ms of guessing (max_extrap_ms) at the lanes\' 100 fps, one '
+        ('extrap_gap_max', '<=', 11, 'healthy 2-10 (20 % loss: 9-10): 100 ms of guessing (max_extrap_ms) at the lanes\' 100 fps, one '
                                      'frame at the edge'),
         ('extrap_short_gap', '<=', 2, 'healthy 0-1 (20 % loss: 0); the loss stutter, a buffer that runs dry (before item 5b): 3-10'),
         ('speed_err_p95', '<', 5.5, 'healthy 4.49-4.85: the jitter of the receive times'),
         ('lag_ms_p95', '<', 700, 'healthy 419-437'),
         ('hb_gap_moving_max_ms', '<', 800, 'healthy 243-416; two round trips: ~730'),
         ('heartbeats_per_s', '>=', 8, 'healthy 11.5-11.7 (16.6 sent, 10 % lost, the rest of the gap: two in one frame)'),
-        ('facing_err_max', '<', 15, 'healthy 5.5-9.1 deg'),
+        ('facing_err_max', '<', 15, 'healthy 4.9-9.3 deg'),
         ('mode_lag_ms_max', '<', 1000, 'healthy 235-551; two round trips: 150 + 75 + 2 x 300 + ~40 ms = 865')]),
     'send_only': merged(COMMON, LOCAL_MODE, SEND_FIX, [
         ('heartbeats_per_s', '>=', 10, 'send_fix on the sender: healthy 16.6'),

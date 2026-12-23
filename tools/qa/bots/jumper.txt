@@ -1,5 +1,6 @@
 # Nearly vertical jumps for the moving player (refine item 9c, second fix): on the spot, with a little way to the front or the side,
-# and while turning; the second half goes back, so that it stays where it began. NETSIM=150,75,20,7 BOT=jumper run_ab.sh 180 fixed
+# and while turning; the second half goes back, so that it stays where it began. NETSIM=150,75,20,7 BOT=jumper run_ab.sh 180 fixed.
+# Judge it by steps and by replay, not by path_dev: analyze.py's fitted offset is wrong for this bot.
 loop 12000
 0     mark spot
 0     bind jump 1
