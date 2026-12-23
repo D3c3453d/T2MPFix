@@ -592,9 +592,10 @@ class Lanes(unittest.TestCase):
         self.addCleanup(setattr, lanes, 'check_unlocked', lanes.check_unlocked)
         self.addCleanup(setattr, lanes.subprocess, 'Popen', lanes.subprocess.Popen)
         self.addCleanup(setattr, lanes.time, 'sleep', lanes.time.sleep)
-        started = []
+        self.addCleanup(setattr, lanes, 'interop_socket', lanes.interop_socket)
+        started, envs = [], []
         lanes.check_unlocked = lambda: None
-        lanes.subprocess.Popen = lambda *a, **k: started.append(a)
+        lanes.subprocess.Popen = lambda *a, **k: (started.append(a), envs.append(k['env']))
         lanes.time.sleep = lambda s: None
         write(f'{TMP}/client1/T2MPFix.log', 'from the last run\n')
         for fn in ('T2MPFix.log',):
@@ -603,11 +604,60 @@ class Lanes(unittest.TestCase):
         self.assertFalse(lanes.launch('host', 'client1'))                       # the second lane's old log counts
         self.assertEqual(started, [])
         os.remove(f'{TMP}/client1/T2MPFix.log')
+        lanes.interop_socket = lambda: None                                     # no socket without the policy: nothing started
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertFalse(lanes.launch('host'))
+        self.assertIn('nothing launched', out.getvalue())
+        self.assertEqual(started, [])
+        lanes.interop_socket = lambda: '/run/WSL/77_interop'
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertFalse(lanes.launch('host'))                              # no log ever: QA channel not ready
         self.assertIn('did not load our dinput.dll', out.getvalue())
         self.assertEqual(len(started), 1)
+        self.assertEqual(envs[0]['WSL_INTEROP'], '/run/WSL/77_interop')         # the game gets the socket that was found
+        self.assertEqual(envs[0]['T2_TEST_DIR'], TMP)                           # and the rest of the environment
+
+    def test_interop_socket(self):
+        for name in ('dll_search_normal', 'INTEROP_DIR'):
+            self.addCleanup(setattr, lanes, name, getattr(lanes, name))
+        old = os.environ.get('WSL_INTEROP')
+        self.addCleanup(lambda: os.environ.pop('WSL_INTEROP', None) if old is None else os.environ.update(WSL_INTEROP=old))
+        lanes.INTEROP_DIR = d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for pid in (2, 90, 528, 1440):
+            write(f'{d}/{pid}_interop', '')
+        os.symlink(f'{d}/2_interop', f'{d}/1_interop')
+        asked, good = [], set()
+        lanes.dll_search_normal = lambda s: (asked.append(s), s in good)[1]
+        with contextlib.redirect_stdout(io.StringIO()):
+            os.environ['WSL_INTEROP'] = '/x/own'                                # the shell's own is good: no search
+            good = {'/x/own', f'{d}/528_interop'}
+            self.assertEqual(lanes.interop_socket(), '/x/own')
+            self.assertEqual(asked, ['/x/own'])
+            asked.clear(); good = {f'{d}/528_interop', f'{d}/90_interop'}       # set, but stale or with the policy: the newest good one
+            self.assertEqual(lanes.interop_socket(), f'{d}/528_interop')
+            self.assertEqual(asked, ['/x/own', f'{d}/1440_interop', f'{d}/528_interop'])
+            asked.clear(); del os.environ['WSL_INTEROP']; good = {''}           # not set, and Windows' default is fine: left alone
+            self.assertEqual(lanes.interop_socket(), '')
+            asked.clear(); good = set()                                         # none: every one asked once, links left out
+            self.assertIsNone(lanes.interop_socket())
+            self.assertEqual(asked, [''] + [f'{d}/{p}_interop' for p in (1440, 528, 90, 2)])
+
+    def test_dll_search_normal(self):
+        self.addCleanup(setattr, lanes.subprocess, 'run', lanes.subprocess.run)
+        def answer(out):
+            def run(cmd, **k):
+                self.assertEqual(k['env']['WSL_INTEROP'], '/x/s')
+                if isinstance(out, Exception):
+                    raise out
+                return subprocess.CompletedProcess(cmd, 0, stdout=out)
+            return run
+        for out, want in (('OFF\r\n', True), ('NOTSET\r\n', True), ('ON\r\n', False), ('', False),
+                          (subprocess.TimeoutExpired('powershell.exe', 15), False), (OSError('no interop'), False)):
+            lanes.subprocess.run = answer(out)
+            self.assertEqual(lanes.dll_search_normal('/x/s'), want, out)
 
     def test_cli_exit_codes(self):
         import subprocess

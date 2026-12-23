@@ -34,6 +34,7 @@ try:
     WIN_TEST = subprocess.run(['wslpath', '-w', TEST], capture_output=True, text=True).stdout.strip()
 except OSError:                            # not WSL (the offline tests in CI): only the file helpers work
     WIN_TEST = ''
+INTEROP_DIR = '/run/WSL'   # WSL's sockets, <pid>_interop
 PLACE = {'host': (0, 0), 'client1': (1020, 0), 'client2': (0, 640), 'client3': (1020, 640)}
 MODES = {'stock': (0, 0, 0), 'fixed': (1, 1, 1), 'send_only': (1, 0, 0), 'recv_only': (0, 1, 0), 'steer_only': (0, 0, 1)}  # send, recv, steer
 
@@ -513,18 +514,48 @@ def check_unlocked(image='LogonUI.exe'):
         sys.exit(f'Windows session is locked ({image} is running): unlock it before a live test')
 
 
+def dll_search_normal(sock):
+    """Does a Windows program started through this WSL_INTEROP socket look for DLLs in its own folder first?"""
+    try:
+        out = subprocess.run(['powershell.exe', '-NoProfile', '-Command', '(Get-ProcessMitigation -Id $PID).ImageLoad.PreferSystem32'],
+                             capture_output=True, text=True, timeout=15, env=dict(os.environ, WSL_INTEROP=sock)).stdout
+    except (OSError, subprocess.TimeoutExpired):       # a socket whose session is gone
+        return False
+    return out.strip() in ('OFF', 'NOTSET')
+
+
+def interop_socket():
+    """The WSL_INTEROP to start the games with: the shell's own if it is good, else the newest wsl.exe session's that is, else None.
+    A shell that came in over SSH has none; WSL's service then starts programs with the PreferSystem32 image-load policy, which they
+    can't turn off, and the game loads Windows' own dinput.dll instead of ours (WSL 3.0.5, Observed 2026-12-23)."""
+    own = os.environ.get('WSL_INTEROP', '')
+    if dll_search_normal(own):
+        return own
+    found = [s for s in glob.glob(f'{INTEROP_DIR}/*_interop') if not os.path.islink(s) and s != own]
+    for sock in sorted(found, key=lambda s: int(re.sub(r'\D', '', os.path.basename(s)) or 0), reverse=True):
+        if dll_search_normal(sock):
+            print(f'WSL_INTEROP={sock} (the shell\'s own, "{own}", makes the games load Windows\' dinput.dll)')
+            return sock
+    return None
+
+
 def launch(*lanes):
     """Start each lane's game and wait for its QA channel. False (nothing started) if a lane already has a
-    T2MPFix.log, i.e. no setup since its last run, so that log would pass for this launch's; False if a lane's QA
-    channel doesn't come up within 30 s."""
+    T2MPFix.log, i.e. no setup since its last run, so that log would pass for this launch's, or if no WSL_INTEROP
+    lets the games load our DLL (interop_socket); False if a lane's QA channel doesn't come up within 30 s."""
     check_unlocked()
     stale = [lane for lane in lanes if os.path.exists(f'{TEST}/{lane}/T2MPFix.log')]
     if stale:
         print(f'FAIL {stale}: T2MPFix.log from an earlier run (run setup before launch); nothing launched')
         return False
+    sock = interop_socket()
+    if sock is None:
+        print('FAIL: started from here the games would load Windows\' own dinput.dll (PreferSystem32), and no other wsl.exe session is '
+              'open: open a WSL terminal and try again; nothing launched')
+        return False
     ok = True
     for lane in lanes:
-        subprocess.Popen([f'{TEST}/{lane}/Thief2MP.exe'], cwd=f'{TEST}/{lane}',
+        subprocess.Popen([f'{TEST}/{lane}/Thief2MP.exe'], cwd=f'{TEST}/{lane}', env=dict(os.environ, WSL_INTEROP=sock),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2)
     for lane in lanes:
@@ -534,10 +565,8 @@ def launch(*lanes):
                 break
             time.sleep(0.5)
         else:
-            # no log at all: Windows loaded its own dinput.dll. WSL's service starts programs with the PreferSystem32 image-load
-            # policy when the shell has no WSL_INTEROP (an SSH session; WSL 3.0.5, Observed 2026-12-23); from a wsl.exe terminal not
             print(f'FAIL {lane}: QA channel not ready' + ('' if os.path.exists(log) else
-                  ' (no T2MPFix.log: the game did not load our dinput.dll; is WSL_INTEROP set to a wsl.exe session\'s socket?)'))
+                  ' (no T2MPFix.log: the game did not load our dinput.dll)'))
             ok = False; continue
         place(lane)
         qa(lane, 'restore; activate')
