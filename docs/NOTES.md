@@ -133,13 +133,13 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [Normal quit and DLL lifetime (2026-12-10, `d87924d3…`, refine item 8)](results/2026-12-10-normal-quit.md)
 - [Regress bars that can fail: analyzer window, new metrics, bars.py (2026-12-13, `d87924d3…`, refine item 1b)](results/2026-12-13-bars-that-can-fail.md)
 - [Verify what ran (setup, check_ran, netsim at work, crash dumps); baseline on the FM, lava, 8 players (2026-12-15, `d87924d3…`, refine item 2b)](results/2026-12-15-verify-what-ran.md)
+- [A netsim that behaves like the game's transport; stock and fixed baselines under loss (2026-12-15, `bbd217a4…`, refine item 9a)](results/2026-12-15-realistic-netsim.md)
+- [Forced stops, relobj changes and ends of turns go guaranteed; the offset band (2026-12-15, `d218d033…`, refine item 7b)](results/2026-12-15-guaranteed-forced-sends.md)
 - [recv_fix no longer stutters on loss and jitter (2026-12-20, `d342b7b6…`, refine item 5b)](results/2026-12-20-recv-fix-loss-stutter.md)
 - [recv_fix places avatars where the sender was, and no longer guesses into walls (2026-12-20, `494c8be5…`, refine item 5ca)](results/2026-12-20-placement-fallback.md)
 - [recv_fix keeps to the arc of a jump when heartbeats are lost (2026-12-22, `11d483b7…`, refine item 5cb)](results/2026-12-22-jumps-across-a-gap.md)
-- [After an outage the avatar runs after its player instead of hopping (2026-12-23, `a847b852…`, refine item 9c)](results/2026-12-23-catch-up-after-an-outage.md)
 - [Bursts, stalls, blackouts, unequal links and lifts under loss: stock and fixed (2026-12-22, `f4b3c4ec…`, refine item 9b)](results/2026-12-22-harder-network.md)
-- [Forced stops, relobj changes and ends of turns go guaranteed; the offset band (2026-12-15, `d218d033…`, refine item 7b)](results/2026-12-15-guaranteed-forced-sends.md)
-- [A netsim that behaves like the game's transport; stock and fixed baselines under loss (2026-12-15, `bbd217a4…`, refine item 9a)](results/2026-12-15-realistic-netsim.md)
+- [After an outage the avatar runs after its player instead of hopping (2026-12-23, `a847b852…`, refine item 9c)](results/2026-12-23-catch-up-after-an-outage.md)
 
 ## Stock steering reads uninitialized stack (fixed by `steer_fix`)
 

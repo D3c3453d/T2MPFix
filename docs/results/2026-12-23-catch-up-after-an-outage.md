@@ -6,7 +6,7 @@ Evidence labels: Observed, Derived, Unknown.
 ## The rule (`mod/src/interp.c`)
 - The path has its own clock now (`shown_ms`): normally now − delay. After a hold, and where heartbeats are missing (a hole in the sequence numbers), the avatar goes on along the path
   at most at **30 units/s** (`CATCH_UP`; a player runs at 11), or at the speed the player had there if that is higher (a long fall), until it is back at now − delay.
-  Way missed / 19 s: 12 units take 0.6 s (Derived).
+  That takes the way missed / 19 (= 30 − 11) seconds: 12 units 0.6 s (Derived).
 - If the place where it should be is within one frame's reach, it goes there at once: a player who came back to where the avatar stands costs no catch-up.
 - A snapshot that arrives while the avatar stands on a guess: it goes on from the point of the new stretch nearest to where it stands.
 - As before: more than `snap_dist` (20 units) apart, or another lift or platform, starts a new path at once (after an outage as well). A short teleport with no heartbeat missing is crossed
@@ -25,10 +25,10 @@ an outage's start to 6 s after it.
 | blackout 25000:5000 | before | **14.87, 17.44** | 5, 3 | 310, 178 | 16.2, 16.6 | 930, 910 | 14.0, 14.1 | 2, 2 |
 | | now | **0.58, 0.58** | 0, 0 | 709, 713 | 16.5, 16.5 | 1020, 987 | 14.3, 14.2 | 3, 3 |
 
-Every quit normal, no crash dump, every frame steered by recv_fix. Two earlier builds of the same day (`4071f310…`, `5b6d22a0…`) had hops of 0.60–0.82 in six more runs (the second).
+Every quit normal, no crash dump, every frame steered by recv_fix. Two earlier builds of the same day had hops of 0.69–1.15 (`4071f310…`, three runs) and 0.60–0.82 (`5b6d22a0…`, six runs).
 
 **The price** (by design): the avatar is on its way for some tenths of a second where it used to be there at once, so more frames count as off the path; one more stop per blackout run is
-judged while it is still running. The way across a gap is still a straight line: what a stall held back arrives in one frame, and only the newest heartbeat of a frame is read.
+judged off, probably while the avatar is still running (Derived). The speed error (p95) rises with the run to catch up: stalls 4.61, 4.92 → 5.44, 8.95, blackouts 4.60, 4.60 → 6.81, 7.42 (bursts 3.17, 3.14 → 3.21, 3.33). The way across a gap is still a straight line: what a stall held back arrives in one frame, and only the newest heartbeat of a frame is read.
 
 ## The same heartbeats, old and new code (Observed, offline)
 37 stored runs replayed through both versions:
@@ -46,15 +46,19 @@ The 0.261 is a guess in one of that run's gaps, not the new code: the old code r
   30 units/s, more than `snap_dist`, short teleports, two heartbeats 1–3 ms apart, sequence number wrap.
 - An independent review in three rounds found six defects in earlier versions, all fixed before the final build: the search for the next place stopped too early (the avatar froze, then hopped); four around guesses (a hop when a hole
   shows up late, from a run and from a stand; jumps and turns put at the wrong place; a delay that didn't come back); a shown time past the present. Its simulation, 500 random runs of 40 s at 30/60/100 fps: largest step beyond the bound
-  18.1 → 1.29, none stuck, longest catch-up 1.07 s.
+  18.1 → 1.29, none stuck, longest catch-up 1.07 s. Two harder sets of 100 runs, a player who stops or turns back every 0.1–0.2 s: 2.02 and 1.89.
 - Mutants of the final round: 41, of which 38 are killed and 3 equivalent.
 
 ## Limits
 - The straight line across a gap is now seen for up to about 0.6 s instead of one frame, also where it cuts a corner the player ran round (Derived; the engine refused no place on it in these runs: 0 placement fallbacks in the stall and blackout runs).
-- Up to ~1.3 units in one step remain where a guess went the wrong way or a take-off is hidden in the gap (simulated; ≤ 1.04 in game).
+- Up to ~1.3 units in one step (~2.0 for a player who changes direction all the time) remain where a guess went the wrong way or a take-off is hidden in the gap (simulated; ≤ 1.04 in game).
+- A nearly vertical jump: if the next snapshot comes during a guess in the air and lies a little to the side (0.02 units are enough), the avatar can drop back towards the start of the jump, by up to 0.77 units in one frame
+  (simulated in a later review; not seen in 41 replayed runs). `guess_on_path()` looks only at the level part of a flight. Over 32,000 random jumps at 0–11 units/s the largest step beyond the bound is still far smaller than before (0.58 against 5.04).
+- At more than ~300 fps the avatar can stand for ~2 s where a flight's height jumps by up to 0.1 at its landing: that is more than a frame's reach at 30 units/s (simulated: at 320, 500 and 1000 fps, not at 100, 200 and 290; NewDark's default
+  `framerate_cap` is 100).
 - The velocity handed to the engine is the player's, not the catch-up speed; the effect on the walking animation is Unknown.
 - Turning on the spot isn't bounded: after an outage the heading is there at once (Derived).
 
 ## For the harness
 WSL 3.0.5 starts Windows programs with the PreferSystem32 image-load policy when the shell has no `WSL_INTEROP` (an SSH session): the game then loads Windows' own `dinput.dll` and runs without the mod (Observed: module list,
-`Get-ProcessMitigation`). `lanes.py launch` now says so. A game started from Explorer isn't affected.
+`Get-ProcessMitigation`). `lanes.py launch` now starts the games through an open WSL session's socket without that policy, and starts nothing if there is none. A game started from Explorer isn't affected.

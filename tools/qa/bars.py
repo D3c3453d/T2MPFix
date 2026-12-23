@@ -83,7 +83,7 @@ BARS = {
         ('fixed_frames', '==', 0, 'stock steering')]),
     'fixed': merged(COMMON, LOCAL_MODE, FIXED, SEND_FIX, [
         ('lag_ms_p95', '<', 300, 'healthy 113-114; 1.4 s late: > 1400'),
-        ('speed_err_p95', '<', 1.5, 'healthy 0.52-0.53 (session 1: < 1.5)'),
+        ('speed_err_p95', '<', 1.5, 'healthy 0.52-0.56 (session 1: < 1.5)'),
         ('hb_gap_moving_max_ms', '<', 300, 'healthy 69-70; stock rate ~2000'),
         ('heartbeats_per_s', '>=', 10, 'send_fix: healthy 16.6'),
         ('facing_err_max', '<', 10, 'healthy 4.5-4.8 deg'),
@@ -93,22 +93,22 @@ BARS = {
     'fixed_net60': merged(COMMON, FIXED, SEND_FIX, NET, NO_FALLBACK, [
         ('path_dev_max', '<', 0.5, 'healthy 0.054-0.300'),
         ('lag_ms_p95', '<', 400, 'healthy 241-242'),
-        ('speed_err_p95', '<', 4, 'healthy 2.39-2.60 (session 1: < 4)'),
-        ('hb_gap_moving_max_ms', '<', 500, 'healthy 143-199'),
-        ('heartbeats_per_s', '>=', 10, 'healthy 15.9-16.0'),
+        ('speed_err_p95', '<', 4, 'healthy 2.39-2.69 (session 1: < 4)'),
+        ('hb_gap_moving_max_ms', '<', 500, 'healthy 143-211'),
+        ('heartbeats_per_s', '>=', 10, 'healthy 15.8-16.0'),
         ('facing_err_max', '<', 10, 'healthy 3.8-6.4 deg'),
         # the loss stutter (refine item 5b; before it, DLLs to d218d033: frozen 1.12-1.52 %)
         ('frozen_moving_pct', '<', 0.8, 'healthy 0-0.16 %'),
         ('moving_held', '<=', 10, 'healthy 0: the delay and the extrapolation cover one round trip'),
-        ('moving_extrapolated', '<=', 20, 'healthy 1-4 frames'),
-        ('mode_lag_ms_max', '<', 400, 'healthy 97-223; two round trips: 60 + 30 + 2 x 120 + ~40 ms = 370')]),
+        ('moving_extrapolated', '<=', 20, 'healthy 1-10 frames'),
+        ('mode_lag_ms_max', '<', 400, 'healthy 97-228; two round trips: 60 + 30 + 2 x 120 + ~40 ms = 370')]),
     'fixed_net150': merged(COMMON, FIXED, SEND_FIX, NET, NO_FALLBACK, [
         # a gap of 400-690 ms behind a retransmitted heartbeat: recv_fix goes on for 100 ms, slowing down, then holds, and crosses
         # the gap along the jump's arc (before item 5cb straight, up to 1.3-1.4 off) at 30 units/s (before item 9c in one step: 3.4-3.8
         # after a gap of two round trips with a take-off in it, which failed jumps_gt3 in 4 of 9 runs at 20 % loss).
         ('path_dev_max_no_jump', '<', 0.5, 'healthy <= 0.31, at 20 % loss <= 0.24; before item 5ca 0.67-0.75 in 6 of 10 runs (guesses '
                                            'and placements into walls)'),
-        ('path_dev_max', '<', 0.5, 'healthy <= 0.20 (replayed), at 20 % loss 0.12-0.42; jumps crossed straight (before item 5cb): '
+        ('path_dev_max', '<', 0.5, 'healthy <= 0.26, at 20 % loss 0.12-0.42; jumps crossed straight (before item 5cb): '
                                    '0.63, 1.31, 1.42 at 20 % loss'),
         ('path_dev_p95', '<', 0.05, 'healthy 0.008-0.012: off the path only in such a gap; stock-like ~6'),
         ('frames_off_path_gt1', '==', 0, 'healthy 0, also at 20 % loss; a jump crossed straight in a gap of 690 ms: 8, 10'),
@@ -116,14 +116,14 @@ BARS = {
                                     'buffered and 100 extrapolated: ~430; freezing 1.35 s: 1350'),
         # the loss stutter (refine item 5b; before it, DLLs to d218d033: frozen 12.2-14.9 %, 43-70 extrapolated, speed
         # error 5.88-6.08). "Offline": item 5b's interp.c on the heartbeats two older runs received
-        ('frozen_moving_pct', '<', 3, 'healthy 0.20-0.43 %, offline <= 0.6; one gap of two round trips: 1 %'),
+        ('frozen_moving_pct', '<', 3, 'healthy 0.20-0.70 %, offline <= 0.6; one gap of two round trips: 1 %'),
         ('moving_held', '<=', 60, 'healthy 0-9, offline <= 17; one gap of two round trips: ~43 frames'),
         # guesses are judged per heartbeat gap, not in total: how many long gaps a run has is the network's doing (total
         # 9-25 in seven healthy runs, 45 in the eighth: that failed the old bar, <= 40, with interp.c unchanged)
-        ('extrap_gap_max', '<=', 11, 'healthy 3-9 (20 % loss: 9-10): 100 ms of guessing (max_extrap_ms) at the lanes\' 100 fps, one '
+        ('extrap_gap_max', '<=', 11, 'healthy 3-10 (20 % loss: 9-10): 100 ms of guessing (max_extrap_ms) at the lanes\' 100 fps, one '
                                      'frame at the edge'),
         ('extrap_short_gap', '<=', 2, 'healthy 0-1 (20 % loss: 0); the loss stutter, a buffer that runs dry (before item 5b): 3-10'),
-        ('speed_err_p95', '<', 5.5, 'healthy 4.69-4.85: the jitter of the receive times'),
+        ('speed_err_p95', '<', 5.5, 'healthy 4.49-4.85: the jitter of the receive times'),
         ('lag_ms_p95', '<', 700, 'healthy 419-437'),
         ('hb_gap_moving_max_ms', '<', 800, 'healthy 243-416; two round trips: ~730'),
         ('heartbeats_per_s', '>=', 8, 'healthy 11.5-11.7 (16.6 sent, 10 % lost, the rest of the gap: two in one frame)'),

@@ -45,12 +45,14 @@ static int stood(const interp_t *b, const snap_t *last, const snap_t *s)
 static void state_at(const interp_t *b, const interp_cfg_t *c, double rt, interp_out_t *o);
 static int airborne(const snap_t *s);
 
-/* Are heartbeats missing between two snapshots that follow each other? Then the way can be longer than the time between them. */
+/* Are heartbeats missing between two snapshots that follow each other (or did two come in one frame)? Then the way can be longer
+ * than the time between them. */
 static int hole(const snap_t *a, const snap_t *n) { return (uint16_t)(n->seq - a->seq) > 1; }
 
 /* The avatar stands on a guess past `last` (or still there), and `s` comes: from which time of the new stretch does it go on? From
  * the point nearest to where it stands: on a stretch that hides an outage the time of the guess can be far on. In the air only the
- * level part tells. But never from later than the time wanted, or a guess that went too far would shorten the delay. */
+ * level part is used: after a nearly vertical jump this can put it back towards the start. But never from later than the time
+ * wanted, or a guess that went too far would shorten the delay. */
 static double guess_on_path(const interp_t *b, const interp_cfg_t *c, const snap_t *last, const snap_t *s)
 {
     interp_out_t o;
@@ -275,8 +277,8 @@ static int missing(const interp_t *b, double t0, double t1)
 
 /* The time to show, when `rt` is wanted and the last sample was `dt` ms ago. Normally rt. After a hold rt is far ahead, and where
  * heartbeats are missing a short time can hide a long way: then on along the path to a place at most a frame's way at CATCH_UP from
- * here (or at the speed the player had here, if that is higher: a long fall). If the place at rt is that near, the avatar goes
- * there and leaves out a loop. */
+ * the path's place at shown_ms (or at the speed the player had there, if that is higher: a long fall). If the place at rt is that
+ * near, the avatar goes there and leaves out a loop. */
 static double catch_up(const interp_t *b, const interp_cfg_t *c, double rt, double dt)
 {
     double lo = b->shown_ms;
