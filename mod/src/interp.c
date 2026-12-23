@@ -51,8 +51,8 @@ static int hole(const snap_t *a, const snap_t *n) { return (uint16_t)(n->seq - a
 
 /* The avatar stands on a guess past `last` (or still there), and `s` comes: from which time of the new stretch does it go on? From
  * the point nearest to where it stands: on a stretch that hides an outage the time of the guess can be far on. In the air only the
- * level part is used: after a nearly vertical jump this can put it back towards the start. But never from later than the time
- * wanted, or a guess that went too far would shorten the delay. */
+ * level part is used (interp_push compares the whole distance). But never from later than the time wanted, or a guess that went too far would
+ * shorten the delay. */
 static double guess_on_path(const interp_t *b, const interp_cfg_t *c, const snap_t *last, const snap_t *s)
 {
     interp_out_t o;
@@ -71,6 +71,8 @@ static double guess_on_path(const interp_t *b, const interp_cfg_t *c, const snap
 
 void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s)
 {
+    interp_out_t guess;                            /* where the avatar stands, on a guess in the air */
+    double guess_ms = 0;                           /* its time (0: no such guess) */
     if (b->count > 0) {
         snap_t *last = at(b, b->count - 1);
         if (s->relobj != last->relobj || dist3(s->pos, last->pos) > c->snap_dist) {
@@ -81,7 +83,10 @@ void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s)
             return;
         } else {
             double gap = s->t_ms - last->t_ms;
-            if (b->shown_ms > last->t_ms) b->shown_ms = guess_on_path(b, c, last, s);
+            if (b->shown_ms > last->t_ms) {
+                if (airborne(last)) { guess_ms = b->shown_ms; state_at(b, c, guess_ms, &guess); }
+                b->shown_ms = guess_on_path(b, c, last, s);
+            }
             /* After an idle gap, the old snapshot is where the player stood until they started
              * moving again, not a point on a slow straight line from it. Re-time it so the
              * avatar starts moving about one nominal interval before the new snapshot. Says nothing about the link.
@@ -102,6 +107,14 @@ void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s)
     }
     if (b->count == INTERP_SLOTS) { b->head = (b->head + 1) % INTERP_SLOTS; b->count--; }
     *at(b, b->count++) = *s;
+    if (guess_ms > 0) {
+        /* The level part says little about a jump on the spot: of its time and the guess's own, the one that leaves the avatar nearer
+         * to where it stands. */
+        interp_out_t level, kept;
+        state_at(b, c, b->shown_ms, &level);
+        state_at(b, c, guess_ms, &kept);
+        if (dist3(kept.pos, guess.pos) < dist3(level.pos, guess.pos)) b->shown_ms = guess_ms;
+    }
 }
 
 double interp_delay(const interp_t *b, const interp_cfg_t *c)

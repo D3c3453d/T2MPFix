@@ -1,0 +1,39 @@
+# Nearly vertical jumps for the moving player (refine item 9c, second fix): on the spot, with a little way to the front or the side,
+# and while turning; the second half goes back, so that it stays where it began. NETSIM=150,75,20,7 BOT=jumper run_ab.sh 180 fixed
+loop 12000
+0     mark spot
+0     bind jump 1
+200   bind jump 0
+1500  mark step
+1500  bind forward 1
+1550  bind jump 1
+1700  bind forward 0
+1750  bind jump 0
+3000  mark drift
+3000  bind jump 1
+3150  bind sidestep 1
+3300  bind jump 0
+3350  bind sidestep 0
+4500  mark turn
+4500  bind turn 1
+4550  bind jump 1
+4750  bind jump 0
+4900  bind turn 0
+6000  mark spot
+6000  bind jump 1
+6200  bind jump 0
+7500  mark step_back
+7500  bind forward -1
+7550  bind jump 1
+7700  bind forward 0
+7750  bind jump 0
+9000  mark drift_back
+9000  bind jump 1
+9150  bind sidestep -1
+9300  bind jump 0
+9350  bind sidestep 0
+10500 mark turn_back
+10500 bind turn -1
+10550 bind jump 1
+10750 bind jump 0
+10900 bind turn 0

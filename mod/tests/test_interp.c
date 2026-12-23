@@ -1130,8 +1130,46 @@ static void test_guess_on_path(void)
     CHECK(g > 0.3 && fabs(t - (1950 + 135 * g / 3)) < 0.05, "jump along y: from %.2f, want %.2f", t, 1950 + 135 * g / 3);
 }
 
+/* a jump on the spot that drifts 0.02 level, heartbeats from 2100 to 2200 late or lost: the avatar doesn't drop back to the start */
+static void test_jump_that_drifts(void)
+{
+    for (int lost = 0; lost < 2; lost++) {
+        interp_reset(&gb);
+        float last = 0, most = 0;
+        for (int t = 0; t < 4000; t += 10) {
+            float s = (t - 2000) / 1000.0f; int air = s >= 0 && s < 0.8375f;
+            if (t % 50 == 0 && !(t > 2050 && t < 2250))
+                hb(t, t > 2050 ? 0.02f : 0, air ? 13.4f * s - 16 * s * s : 0, 0, air ? 13.4f - 32 * s : 0, air ? 6 : 0, t > 2050 && !lost ? t / 50 - 3 : t / 50);
+            interp_sample(&gb, &CFG, t, &go);
+            most = fmaxf(most, last - go.pos[2]); last = go.pos[2];
+        }
+        CHECK(most < 0.31f, "%s: back down by %.2f in one frame", lost ? "lost" : "late", most);
+    }
+}
+/* which time after a guess in the air: the guess's own or that of its level part, whichever leaves the avatar nearer (cases of the review) */
+static void test_guess_or_level(void)
+{
+    interp_reset(&gb);                                          /* a fall in mode 0, known ground below: the guess's own */
+    for (int t = 0; t <= 2080; t += 10) {
+        int air = t >= 1900;
+        if (t % 50 == 0 && t < 2000) hb(t, 0, air ? 5 - (t - 1900) * 0.006f : 0, 0, air ? -6 : 0, 0, t / 50);
+        interp_sample(&gb, &CFG, t, &go);
+    }
+    hb(2085, 0.02f, 3.6f, 0, -10.3f, 0, 42);
+    CHECK(gb.shown_ms == 2005, "a fall in mode 0: from %.2f, want 2005", gb.shown_ms);
+    lead_xy(0, 1, 2080);                                        /* a running jump: the level way counts too */
+    double g = go.pos[0] - 0.011f * 1950;
+    hb(2085, 0.011f * 1950 + 3, 2, 11, 7.7f, 6, 42);
+    CHECK(fabs(gb.shown_ms - (1950 + 135 * g / 3)) < 0.05, "a running jump: from %.2f, want %.2f", gb.shown_ms, 1950 + 135 * g / 3);
+    lead(4, 0, 0, 2080);                                        /* from the ground into a jump: not a guess in the air */
+    hb(2085, 4 * 2.085f, 0.9f, 4, 11, 6, 42);
+    CHECK(gb.shown_ms < 1970, "from the ground: from %.2f, want under 1970", gb.shown_ms);
+}
+
 int main(void)
 {
+    test_jump_that_drifts();
+    test_guess_or_level();
     test_guess_on_path();
     test_place_kept();
     test_place_kept_up();
