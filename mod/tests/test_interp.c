@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -11,7 +12,7 @@ static const interp_cfg_t CFG = { 60, 300, 50, 100, 20.0f };
 
 static snap_t mk(double t, float x, float y, float z, float vx, float vy, float vz, uint16_t h)
 {
-    snap_t s = { t, { x, y, z }, { vx, vy, vz }, h, 0, 0 };
+    snap_t s = { t, { x, y, z }, { vx, vy, vz }, h, 0, 0, 0 };
     return s;
 }
 
@@ -134,14 +135,14 @@ static void test_delay_bounds(void)
 }
 
 /* A walker at 15 u/s over a link of 150+-75 ms with loss that keeps the order, 100 fps receiver: the avatar keeps moving
- * and its displayed time never runs backwards. */
+ * and goes back by no more than a guess was wrong. */
 static void test_loss_does_not_freeze(void)
 {
     for (int loss = 0; loss <= 30; loss += 10) {
         interp_t b; interp_reset(&b);
         srand(7 + loss);
-        double at_ms[400], arrived = 0, last_x = 0, last_rt = -1e9, sum = 0;
-        int frozen = 0, frames = 0, n = 0, back = 0;
+        double at_ms[400], arrived = 0, last_x = 0, back = 0, sum = 0;
+        int frozen = 0, frames = 0, n = 0;
         for (int i = 0; i < 400; i++) {                  /* -1: lost */
             double a = i * 60 + 75 + rand() % 151;
             if (a > arrived) arrived = a;
@@ -156,13 +157,12 @@ static void test_loss_does_not_freeze(void)
             }
             interp_out_t o;
             if (!interp_sample(&b, &CFG, now, &o)) continue;
-            if (now - o.delay_ms < last_rt) back++;
-            last_rt = now - o.delay_ms;
+            if (now > 500) back = fmax(back, last_x - o.pos[0]);
             if (now > 2000) { frames++; sum += o.delay_ms; frozen += o.pos[0] - last_x < 0.2 * 0.15; }
             last_x = o.pos[0];
         }
         CHECK(frozen * 100 < frames * 2, "%d %% loss: %d of %d moving frames frozen", loss, frozen, frames);
-        CHECK(back == 0, "%d %% loss: displayed time ran backwards %d times", loss, back);
+        CHECK(back < 0.25, "%d %% loss: the avatar went back by %.3f", loss, back);
         CHECK(sum / frames < 270, "%d %% loss: mean delay %.0f ms", loss, sum / frames);
     }
 }
@@ -709,8 +709,451 @@ static void test_place_refused(void)
     CHECK(!place_refused(1, 7, 5.0f), "on a lift the target is relative");
 }
 
+/* A runner at 11 u/s sends every 50 ms, x = way; nothing arrives between `cut` and cut + gap (what was sent then is lost). `at` gives the
+ * player's place at a time. Sampled every `dt` ms from 0 to `end`; the callback state is in the out arrays. */
+typedef struct { double t; interp_out_t o; } shown_t;
+static int run_outage(void (*at_)(double, snap_t *), double cut, double gap, double dt, double end, shown_t *out)
+{
+    interp_t b; interp_reset(&b);
+    int n = 0;
+    double next = 0;
+    for (double now = 0; now < end; now += dt) {
+        for (; next <= now; next += 50)
+            if (next < cut || next >= cut + gap) { snap_t s; at_(next, &s); s.t_ms = now; s.seq = (uint16_t)(65500 + next / 50); interp_push(&b, &CFG, &s); }
+        out[n].t = now;
+        if (interp_sample(&b, &CFG, now, &out[n].o)) n++;
+    }
+    return n;
+}
+static void runner(double t, snap_t *s) { *s = mk(t, (float)(t * 0.011), 0, 0, 11, 0, 0, 0); }
+
+#define CATCH_UP 30.0f       /* u/s: interp.c's bound on a catching-up avatar */
+#define FRAME_MISS 0.1f      /* receive times are whole frames: the way in the gap looks a little faster or slower */
+
+/* After an outage the avatar runs after the player at CATCH_UP, whatever the outage's length and the frame rate, and gets there. */
+static void test_catch_up_is_bounded(void)
+{
+    static const double gaps[] = { 500, 1000, 1700 }, dts[] = { 5, 10, 33 };
+    static shown_t f[4000];
+    for (int g = 0; g < 3; g++) for (int k = 0; k < 3; k++) {
+        double back = 2000 + gaps[g];
+        int n = run_outage(runner, 2000, gaps[g], dts[k], 7000, f), over = 0;
+        float bound = (float)(CATCH_UP * dts[k] / 1000), most = 0;
+        double caught = 0;
+        for (int i = 1; i < n; i++) {
+            float step = f[i].o.pos[0] - f[i - 1].o.pos[0];
+            if (step > most) most = step;
+            over += step > bound + 0.01f;
+            CHECK(step > -0.01f, "gap %.0f dt %.0f: back by %.3f at %.0f", gaps[g], dts[k], -step, f[i].t);
+            if (f[i].t > back && f[i].t * 0.011 - f[i].o.pos[0] > 0.301 * 11) caught = f[i].t - back;
+        }
+        CHECK(most <= bound + FRAME_MISS && over <= 1, "gap %.0f dt %.0f: largest step %.2f, %d over %.2f", gaps[g], dts[k], most, over, bound);
+        double want = gaps[g] * 11 / (CATCH_UP - 11);        /* the way missed at the speed gained */
+        CHECK(caught < want + dts[k] && (gaps[g] < 1000 || caught > want / 2), "gap %.0f dt %.0f: caught up after %.0f ms, want %.0f", gaps[g], dts[k], caught, want);
+    }
+}
+
+/* Round a corner after the outage: the avatar stays on the path while it catches up. */
+static void corner(double t, snap_t *s)
+{
+    double w = t * 0.011, c = 3100 * 0.011;
+    *s = w < c ? mk(t, (float)w, 0, 0, 11, 0, 0, 0) : mk(t, (float)c, (float)(w - c), 0, 0, 11, 0, 0);
+}
+static void test_catch_up_follows_the_path(void)
+{
+    static shown_t f[1000];
+    int n = run_outage(corner, 2000, 1000, 10, 6000, f), n_corner = 0;
+    for (int i = 0; i < n; i++) {
+        float x = f[i].o.pos[0], y = f[i].o.pos[1], off = fminf(fabsf(y), fabsf(x - 34.1f));
+        CHECK(off < 0.01f, "%.2f off the path at %.0f: %.2f %.2f", off, f[i].t, x, y);
+        n_corner += f[i].t < 3600 && y > 0.1f;
+    }
+    CHECK(n_corner > 5, "the corner wasn't in the catch-up");
+}
+
+/* Back where the avatar stands: nothing to cover, so no lag is left either. */
+static void there_and_back(double t, snap_t *s)
+{
+    if (t < 2000 || t >= 4000) *s = mk(t, 22 + (t < 2000 ? (float)((t - 2000) * 0.011) : (float)((t - 4000) * 0.011)), 0, 0, 11, 0, 0, 0);
+    else *s = mk(t, 0, 0, 0, 0, 0, 0, 0);
+}
+static void test_no_way_no_catch_up(void)
+{
+    static shown_t f[1000];
+    int n = run_outage(there_and_back, 2000, 2000, 10, 6000, f);
+    for (int i = 0; i < n; i++)
+        if (f[i].t >= 4020) CHECK(f[i].o.delay_ms <= CFG.delay_max_ms, "%.0f ms behind at %.0f", f[i].o.delay_ms, f[i].t);
+}
+
+/* A player faster than CATCH_UP (a long fall): the avatar never falls further behind. */
+static void faller(double t, snap_t *s) { *s = mk(t, 0, 0, (float)(-t * 0.040), 0, 0, -40, 0); s->mode = 6; }
+static void test_catch_up_keeps_pace(void)
+{
+    static shown_t f[1000];
+    int n = run_outage(faller, 2000, 450, 10, 4000, f);
+    double lag = 0;
+    for (int i = 1; i < n; i++) {
+        if (f[i].t < 2500) { lag = f[i].o.delay_ms; continue; }
+        CHECK(f[i].o.delay_ms <= lag + 15, "%.0f ms behind at %.0f, %.0f at first", f[i].o.delay_ms, f[i].t, lag);
+    }
+}
+
+/* More than snap_dist away after the outage: there at once, no run through the map. */
+static void test_catch_up_or_snap(void)
+{
+    static shown_t f[1000];
+    int n = run_outage(runner, 2000, 1900, 10, 6000, f);
+    float most = 0;
+    for (int i = 1; i < n; i++) most = fmaxf(most, f[i].o.pos[0] - f[i - 1].o.pos[0]);
+    CHECK(most > 20, "largest step %.2f", most);
+}
+
+/* A short teleport between two regular snapshots is no catch-up: crossed in the one interval, as ever. */
+static void hopper(double t, snap_t *s) { *s = mk(t, t < 2000 ? 0 : 15, 0, 0, 0, 0, 0, 0); }
+/* Standing when the outage began, 8 units further when it ends: heartbeats are missing, so that was no stand but a way to run. */
+static void stander(double t, snap_t *s) { *s = t < 2100 ? mk(t, 0, 0, 0, 0, 0, 0, 0) : mk(t, (float)((t - 2100) * 0.011), 0, 0, 11, 0, 0, 0); }
+static void test_catch_up_from_a_stand(void)
+{
+    static shown_t f[1000];
+    int n = run_outage(stander, 2000, 850, 10, 6000, f);
+    float most = 0;
+    for (int i = 1; i < n; i++) most = fmaxf(most, f[i].o.pos[0] - f[i - 1].o.pos[0]);
+    CHECK(most <= 0.31f, "largest step %.2f", most);
+    CHECK(f[n - 1].o.delay_ms < 301, "never caught up: %.0f ms behind", f[n - 1].o.delay_ms);
+}
+
+/* The same place change with nothing missing: a teleport after a stand, crossed in one interval, as ever; and a missing rest repeat
+ * before a normal start doesn't make the avatar slide through the stand. */
+static void test_stand_with_the_seq(void)
+{
+    static const struct { int seq; float x; } K[] = { { 1, 8 }, { 2, 0.5f }, { 2, 1.5f } };
+    for (int k = 0; k < 3; k++) {
+        interp_t b; interp_reset(&b);
+        interp_out_t o;
+        for (int i = 0; i < 5; i++) { snap_t s = mk(i * 50, 0, 0, 0, 0, 0, 0, 0); s.seq = (uint16_t)(65531 + i); interp_push(&b, &CFG, &s); }
+        snap_t s = mk(2200, K[k].x, 0, 0, 11, 0, 0, 0);
+        s.seq = (uint16_t)(65535 + K[k].seq);
+        interp_push(&b, &CFG, &s);
+        interp_sample(&b, &CFG, 2149 + interp_delay(&b, &CFG), &o);
+        CHECK(o.pos[0] == 0, "case %d: at %.2f 51 ms before the start", k, o.pos[0]);
+        interp_reset(&b);
+    }
+}
+
+/* The first heartbeat after a blackout is a repeated one from inside it (it is guaranteed), the next comes 10 ms later from
+ * `far` units further: run that way too, whether the avatar is still catching up or not (`near` = the way before the first). */
+static void test_late_then_new(void)
+{
+    static const float K[][2] = { { 10, 7.7f }, { 3, 7.7f }, { 0.5f, 7.7f }, { 10, 3 }, { 3, 15 } };   /* near, far */
+    for (int k = 0; k < 5; k++) {
+        interp_t b; walk(&b, 40, 50);
+        interp_out_t o;
+        float last = 0, most = 0, end = K[k][0] + K[k][1];
+        for (double now = 0; now < 6000; now += 10) {
+            snap_t s = mk(now, K[k][0], 0, 0, 11, 0, 0, 0);
+            s.seq = 60;
+            if (now == 3000) interp_push(&b, &CFG, &s);
+            if (now >= 3010 && (int)(now - 3010) % 50 == 0) {
+                s.pos[0] = end + (float)((now - 3010) * 0.011);
+                s.seq = (uint16_t)(100 + (now - 3010) / 50);
+                interp_push(&b, &CFG, &s);
+            }
+            interp_sample(&b, &CFG, now, &o);
+            if (now > 3000) most = fmaxf(most, o.pos[0] - last);
+            CHECK(now < 3000 || o.pos[0] > last - 0.6f, "case %d: back from %.2f to %.2f at %.0f", k, last, o.pos[0], now);
+            last = o.pos[0];
+        }
+        CHECK(most < 0.75f, "case %d: largest step %.2f", k, most);
+        CHECK(o.delay_ms <= 300, "case %d: never caught up: %.0f ms behind", k, o.delay_ms);
+    }
+}
+
+static void test_no_outage_no_bound(void)
+{
+    static shown_t f[1000];
+    int n = run_outage(hopper, 9e9, 0, 10, 3000, f), between = 0;
+    for (int i = 0; i < n; i++) between += f[i].o.pos[0] > 0 && f[i].o.pos[0] < 15;
+    CHECK(between <= 5, "%d frames under way", between);
+}
+
+/* ---- the bound where heartbeats are missing, and only there (cases of the review of refine item 9c) ---- */
+/* n heartbeats at x = 0 (every 50 ms, or 20/80 in turn), then h[] = {t, x, seq step}, then one every 50 ms at that place. Frames: 10 ms, dt from 2500 on. */
+typedef struct { const char *what; int n, uneven, seq0; float v; double dt, h[3][3], late; float lo, hi; } case_t;
+static double T0;   /* added to every time */
+static void play(const case_t *k)
+{
+    interp_t b; interp_reset(&b);
+    interp_out_t o = { 0 };
+    float x = 0, last = 0, most = 0;
+    double next = 0, lag = 0;
+    int i = 0, j = 0, seq = k->seq0;
+    for (double now = 0; now < 5000; now += now < 2500 && k->dt != 5 ? 10 + T0 / 1e9 : k->dt) {
+        if (i >= k->n && j < 3 && k->h[j][0]) next = k->h[j][0];
+        if (now >= next) {
+            if (i >= k->n && j < 3 && k->h[j][0]) { x = (float)k->h[j][1]; seq += (int)k->h[j++][2] - 1; }
+            snap_t s = { T0 + now, { x, 0, 0 }, { k->v, 0, 0 }, 0, 0, 0, (uint16_t)seq++ };
+            interp_push(&b, &CFG, &s);
+            next = now + (k->uneven && i < k->n - 6 ? i % 2 ? 20 : 80 : 50);
+            i++;
+        }
+        interp_sample(&b, &CFG, T0 + now, &o);
+        most = fmaxf(most, fabsf(o.pos[0] - last));
+        last = o.pos[0];
+        if (k->late && now >= k->late) lag = fmax(lag, o.delay_ms - b.delay_ms);
+    }
+    if (most < k->lo || most > k->hi || lag > 1e-3) CHECK(0, "%s: largest step %.2f (%.2f..%.2f), lag %.1f", k->what, most, k->lo, k->hi, lag);
+}
+/* Two snapshots 3 ms apart (a short frame), 18 units between them, heartbeats missing: the avatar must not stand still. */
+static void test_two_in_a_short_frame(void)
+{
+    interp_t b; interp_reset(&b);
+    interp_out_t o;
+    double caught = 0;
+    for (double now = 0; now < 6000; now += now == 3000 ? 3 : now == 3003 ? 7 : 10) {
+        int k = now == 3003 ? 1 : (int)now % 50 == 0 && (now < 2000 || now >= 3000) ? 0 : -1;
+        if (k >= 0) {
+            snap_t s = { now, { now < 2000 ? 0 : now == 3000 ? 1 : 19, 0, 0 }, { 0, 0, 0 }, 0, 0, 0, (uint16_t)(now / 50 + (now > 3000) * 20 + k) };
+            interp_push(&b, &CFG, &s);
+        }
+        interp_sample(&b, &CFG, now, &o);
+        if (o.pos[0] < 18.99f) caught = now;
+    }
+    CHECK(caught < 3900, "there only at %.0f", caught);
+}
+static void test_missing_cases(void)
+{
+    static const case_t K[] = {
+        { "one missing", 40, 0, 0, 0, 10, { { 2000, 8, 2 } }, 0, 0.2f, 0.31f },
+        { "a ring of two", 1, 0, 0, 0, 10, { { 50, 8, 5 } }, 0, 0.2f, 0.31f },
+        { "a hole over the seq wrap", 40, 0, 65495, 0, 10, { { 2000, 8, 6 } }, 0, 0.2f, 0.31f },
+        { "the seq starts again", 40, 0, 1000, 0, 10, { { 2000, 8, 1 - 1039 } }, 0, 0.2f, 0.31f },
+        { "a hole that began before the last sample", 40, 0, 0, 0, 10, { { 2040, 10, 3 } }, 0, 0.2f, 0.9f },
+        { "an old hole, then a teleport", 39, 0, 0, 0, 10, { { 1950, 0, 2 }, { 2000, 0, 1 }, { 2050, 8, 1 } }, 0, 1.2f, 9 },
+        { "the same, sampled at the snapshot's time", 39, 0, 0, 0, 5, { { 1950, 0, 2 }, { 2000, 8, 1 } }, 0, 0.7f, 9 },
+        { "a teleport, then a hole", 40, 0, 0, 0, 10, { { 2000, 8, 1 }, { 2020, 8, 2 } }, 0, 1.2f, 9 },
+        { "a teleport while the delay shrinks", 40, 1, 0, 0, 10, { { 2000, 8, 1 } }, 0, 1.2f, 9 },
+        { "the same, times that round", 40, 1, 0, 0, 10, { { 2000, 8, 1 } }, 2000, 1.2f, 9 },
+        { "there and back in the hole", 40, 0, 0, 11, 10, { { 3000, 10, 10 }, { 3050, 5, 1 } }, 3250, 0, 1.3f },
+        { "a stand with a hole, the start 1 ms ago", 40, 0, 0, 0, 13, { { 2851, 8, 10 } }, 0, 0.2f, 0.4f },
+        { "a teleport after a stand", 40, 0, 0, 0, 10, { { 2200, 8, 1 } }, 0, 1.2f, 9 },
+        { "late, nothing missing", 40, 0, 0, 11, 10, { { 2140, 8, 1 } }, 0, 0.2f, 4.55f } };
+    for (unsigned i = 0; i < sizeof K / sizeof *K; i++) {
+        T0 = 0;
+        if (!strstr(K[i].what, "round")) play(&K[i]);
+        else for (int r = 0; r < 20; r++) { T0 = 9316614.981 + r * 7.313; play(&K[i]); }
+    }
+}
+
+/* The first heartbeat after an outage is an old one, the next comes `late` ms later from where the player is: the avatar may be
+ * past the first by then, on a guess. It goes on from where it stands (back by 0.15: the guess had gone 0.11 past the old one). */
+static void test_late_hole(void)
+{
+    for (int late = 20; late <= 250; late += 10) {
+        interp_t b; interp_reset(&b);
+        interp_out_t o;
+        float last = 0, most = 0, back = 0;
+        double next = 0;
+        for (double t = 0; t < 5000; t += 10) {
+            double sent = t < 2000 ? t : t == 3000 ? 2000 : t - 60;
+            if (t >= next && (t < 2000 || t >= 3000)) {
+                snap_t s = mk(t, (float)(sent * 0.011), 0, 0, 11, 0, 0, 0);
+                s.seq = (uint16_t)(sent / 50);
+                interp_push(&b, &CFG, &s);
+                next = t == 3000 ? 3000 + late : t + 50;
+            }
+            interp_sample(&b, &CFG, t, &o);
+            if (t > 100) { most = fmaxf(most, o.pos[0] - last); back = fmaxf(back, last - o.pos[0]); }
+            last = o.pos[0];
+        }
+        CHECK(most < 0.35f && back < 0.16f, "next after %d ms: largest step %.2f, back %.2f", late, most, back);
+    }
+}
+
+/* A teleport (a new path) arrives while the avatar stands on a guess: the new path starts with the link's delay, not ahead of it. */
+static void test_new_path_during_a_guess(void)
+{
+    interp_t b; walk(&b, 20, 50);
+    interp_out_t o;
+    for (double now = 0; now <= 165; now += 5) interp_sample(&b, &CFG, now, &o);       /* past the newest by now - 75 */
+    CHECK(o.mode == 1, "not on a guess: mode %d", o.mode);
+    snap_t s = mk(168, 100, 0, 0, 15, 0, 0, 0); s.relobj = 5;
+    b.s[(b.head + b.count - 1) % INTERP_SLOTS].t_ms = 100;                             /* the newest came late */
+    b.shown_ms = 195;
+    interp_push(&b, &CFG, &s);
+    for (double now = 170; now < 400; now += 5) {
+        interp_sample(&b, &CFG, now, &o);
+        CHECK(o.delay_ms > 59, "only %.0f ms behind at %.0f", o.delay_ms, now);
+    }
+}
+
+/* ---- a snapshot arrives while the avatar stands on a guess (cases of the second review of refine item 9c) ---- */
+static interp_t gb;
+static interp_out_t go;
+static void hb(double t, float x, float z, float vx, float vz, int mode, int seq)
+{
+    snap_t s = { t, { x, 0, z }, { vx, 0, vz }, 0, 0, (uint8_t)mode, (uint16_t)seq };
+    interp_push(&gb, &CFG, &s);
+}
+/* 40 heartbeats until 1950 along x or z, sampled every 10 ms until `until` */
+static void lead(float vx, float vz, int mode, double until)
+{
+    interp_reset(&gb);
+    for (int t = 0; t <= until; t += 10) {
+        if (t % 50 == 0 && t < 2000) hb(t, vx * t / 1000, vz * t / 1000, vx, vz, mode, t / 50);
+        interp_sample(&gb, &CFG, t, &go);
+    }
+}
+/* a snapshot during a guess: the avatar is on the new stretch where it stood */
+static void test_place_kept(void)
+{
+    lead(11, 0, 0, 2080);                                       /* 55 ms past the newest */
+    float x = go.pos[0], x0 = 11 * 1.95f;
+    hb(2085, x0 + 2, 0, 11, 0, 0, 42);
+    CHECK(fabs(gb.shown_ms - (1950 + 135 * (x - x0) / 2)) < 0.05, "shown %.2f, want %.2f", gb.shown_ms, 1950 + 135 * (x - x0) / 2);
+    lead(11, 0, 0, 2080);                                       /* a guess too far for the time wanted (2005): from there */
+    hb(2085, x0 + 1, 0, 11, 0, 0, 42);
+    CHECK(gb.shown_ms == 2005, "shown %.2f, want 2005", gb.shown_ms);
+}
+/* the same for a swimmer straight up: the way isn't level */
+static void test_place_kept_up(void)
+{
+    lead(0, 5, 2, 2080);
+    float z = go.pos[2], z0 = 5 * 1.95f;
+    hb(2085, 0, z0 + 1, 0, 5, 2, 42);
+    CHECK(fabs(gb.shown_ms - (1950 + 135 * (z - z0))) < 0.05, "shown %.2f, want %.2f", gb.shown_ms, 1950 + 135 * (z - z0));
+}
+/* a stand, then a teleport 100 ms later with nothing missing: crossed in its interval */
+static void test_teleport_from_a_stand(void)
+{
+    lead(0, 0, 0, 2040);
+    hb(2050, 8, 0, 0, 0, 0, 40);
+    double there = 0;
+    for (int t = 2050; t < 3000; t += 10) { interp_sample(&gb, &CFG, t, &go); if (go.pos[0] < 7.99f) there = t; }
+    CHECK(there <= 2050 + 80, "there only at %.0f", there);
+}
+/* 19 units in 1 ms after 2 s of silence: still moving */
+static void test_very_steep(void)
+{
+    lead(0, 0, 0, 4000);
+    hb(4000, 1, 0, 11, 0, 0, 60);
+    interp_sample(&gb, &CFG, 4000, &go);
+    hb(4001, 19, 0, 0, 0, 0, 90);
+    double there = 0;
+    for (int t = 4001; t < 9000; t += 10) { interp_sample(&gb, &CFG, t, &go); if (go.pos[0] < 18.99f) there = t; }
+    CHECK(there < 4900, "there only at %.0f", there);
+}
+/* the search doesn't look past the wanted time (the path comes back to the avatar later) */
+static void test_not_past_the_wanted_time(void)
+{
+    interp_reset(&gb);
+    hb(1000, 0, 0, 0, 0, 0, 1); hb(1014, 12, 0, 0, 0, 0, 5); hb(1028, 0, 0, 0, 0, 0, 6); hb(1100, 0, 0, 0, 0, 0, 7);
+    gb.delay_ms = 75; gb.sampled_ms = 1075; gb.shown_ms = 1000;
+    interp_sample(&gb, &CFG, 1085, &go);
+    CHECK(gb.shown_ms <= 1010.01, "shown %.2f, wanted 1010", gb.shown_ms);
+}
+/* A: a jump on the spot, 8 heartbeats from its fall on lost: no hop to the ground */
+static void test_jump_on_the_spot(void)
+{
+    interp_reset(&gb);
+    float last = 0, most = 0;
+    for (int t = 0; t < 4000; t += 10) {
+        float s = (t - 1370) / 1000.0f; int air = s > 0 && s < 0.8375f;
+        if (t % 50 == 0 && !(t >= 2000 && t < 2400)) hb(t, 0, air ? 13.4f * s - 16 * s * s : 0, 0, air ? 13.4f - 32 * s : 0, air ? 6 : 0, t / 50);
+        interp_sample(&gb, &CFG, t, &go);
+        most = fmaxf(most, fabsf(go.pos[2] - last)); last = go.pos[2];
+    }
+    CHECK(most < 0.35f, "largest step %.2f", most);
+}
+/* B: standing, a repeated heartbeat after the outage, the next 120 ms later 10 units on */
+static void test_late_hole_from_a_stand(void)
+{
+    lead(0, 0, 0, 2990);
+    float last = 0, most = 0;
+    for (int t = 3000; t < 5000; t += 10) {
+        if (t == 3000) hb(t, 0, 0, 0, 0, 0, 40);
+        if (t >= 3120 && t % 50 == 20) hb(t, 10 + (t - 3120) * 0.011f, 0, 11, 0, 0, 60 + t / 50);
+        interp_sample(&gb, &CFG, t, &go);
+        most = fmaxf(most, go.pos[0] - last); last = go.pos[0];
+    }
+    CHECK(most < 0.31f, "largest step %.2f", most);
+}
+/* C: a player slower than their velocity says, two heartbeats lost: back at the delay within 2 s; and never ahead of now */
+static void test_comes_back_to_the_delay(void)
+{
+    interp_reset(&gb);
+    double ahead = 0, least = 1e9;
+    for (int t = 0; t < 9000; t += 10) {
+        if (t % 50 == 0 && t != 3000 && t != 3050) hb(t, t * 0.001f, 0, 11, 0, 0, t / 50);
+        interp_sample(&gb, &CFG, t, &go);
+        if (t > 3000 && go.delay_ms < gb.delay_ms - 1) ahead = t;
+        if (go.delay_ms < least) least = go.delay_ms;
+    }
+    CHECK(ahead < 5000, "still ahead at %.0f", ahead);
+    CHECK(least > -1e-3, "%.1f ms ahead of now", -least);
+}
+
+/* 40 heartbeats until 1950 at 11 u/s along x (or y), the last two in the air if `air`; sampled every 10 ms until `until` (delay 75) */
+static void lead_xy(int along_y, int air, int until)
+{
+    interp_reset(&gb);
+    for (int t = 0; t <= until; t += 10) {
+        if (t % 50 == 0 && t < 2000) {
+            int up = air && t >= 1900;
+            snap_t s = { t, { 0, 0, up ? (t - 1900) * 0.012f : 0 }, { 0, 0, up ? 12 : 0 }, 0, 0, (uint8_t)(up ? 6 : 0), (uint16_t)(t / 50) };
+            s.pos[along_y] = 0.011f * t; s.vel[along_y] = 11;
+            interp_push(&gb, &CFG, &s);
+        }
+        interp_sample(&gb, &CFG, t, &go);
+    }
+}
+/* the next snapshot at t, `way` further along; returns the time from which the avatar goes on */
+static double next_xy(int along_y, double t, float way, int seq)
+{
+    snap_t s = { t, { 0, 0, 0 }, { 0, 0, 0 }, 0, 0, 0, (uint16_t)seq };
+    s.pos[along_y] = 0.011f * 1950 + way;
+    interp_push(&gb, &CFG, &s);
+    return gb.shown_ms;
+}
+static void test_guess_on_path(void)
+{
+    static const float BACK[] = { -1, -0.05f };
+    for (int i = 0; i < 2; i++) {                       /* the player turned back: from the last snapshot, not from before it nor from the guess */
+        lead_xy(0, 0, 2080);
+        double t = next_xy(0, 2085, BACK[i], 42);
+        CHECK(t == 1950, "back by %.2f: from %.2f, want 1950", -BACK[i], t);
+    }
+    lead_xy(0, 0, 2030);                                   /* a guess of 5 ms, nothing missing: from its place too */
+    double g = go.pos[0] - 0.011f * 1950, t = next_xy(0, 2035, 2, 40);
+    CHECK(g > 0.03 && fabs(t - (1950 + 85 * g / 2)) < 0.05, "short guess %.3f: from %.2f, want %.2f", g, t, 1950 + 85 * g / 2);
+    lead_xy(1, 1, 2080);                                   /* a jump along y */
+    g = go.pos[1] - 0.011f * 1950; t = next_xy(1, 2085, 3, 42);
+    CHECK(g > 0.3 && fabs(t - (1950 + 135 * g / 3)) < 0.05, "jump along y: from %.2f, want %.2f", t, 1950 + 135 * g / 3);
+}
+
 int main(void)
 {
+    test_guess_on_path();
+    test_place_kept();
+    test_place_kept_up();
+    test_teleport_from_a_stand();
+    test_very_steep();
+    test_not_past_the_wanted_time();
+    test_jump_on_the_spot();
+    test_late_hole_from_a_stand();
+    test_comes_back_to_the_delay();
+    test_new_path_during_a_guess();
+    test_missing_cases();
+    test_two_in_a_short_frame();
+    test_late_hole();
+    test_catch_up_is_bounded();
+    test_catch_up_follows_the_path();
+    test_no_way_no_catch_up();
+    test_catch_up_keeps_pace();
+    test_catch_up_or_snap();
+    test_no_outage_no_bound();
+    test_late_then_new();
+    test_catch_up_from_a_stand();
+    test_stand_with_the_seq();
     test_extrapolation_follows_the_path();
     test_extrapolation_up_and_down();
     test_jump_inside_a_gap();

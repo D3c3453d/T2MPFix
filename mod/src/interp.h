@@ -12,6 +12,7 @@ typedef struct {
     uint16_t heading;
     int32_t  relobj;
     uint8_t  mode;        /* the heartbeat's: 0 stand, 1 crouch, 2 swim, 3 ladder/rope, 6 jump, 7 dead, 10 mantling */
+    uint16_t seq;         /* the heartbeat's: a step of more than 1 = some are missing (or came in the same frame) */
 } snap_t;
 
 typedef struct {
@@ -19,8 +20,9 @@ typedef struct {
     int      head, count;     /* ring: s[(head + i) % SLOTS], oldest first */
     double   avg_gap_ms;      /* smoothed interval between snapshots */
     double   jitter_ms;       /* smoothed |gap - avg_gap| */
-    double   delay_ms;        /* render delay of the last sample (0: none yet) and when that was */
+    double   delay_ms;        /* render delay aimed at by the last sample (0: none yet) and when that was */
     double   sampled_ms;
+    double   shown_ms;        /* the time on the path from which the avatar goes on: the last sample's (in a hold: where the guess ended) */
 } interp_t;
 
 typedef struct {
@@ -36,7 +38,7 @@ typedef struct {
     float    vel[3];
     uint16_t heading;
     int32_t  relobj;
-    double   delay_ms;        /* render delay used */
+    double   delay_ms;        /* now - the time on the path shown: the render delay, more while catching up (in a hold: the render delay) */
     int      mode;            /* 0 interp, 1 past the newest (moving on or not), 2 held, 3 single snapshot */
     int      reported;        /* pos is a snapshot or on the line between two; 0 = a guess (past the newest, or a flight in a gap) */
 } interp_out_t;
@@ -53,7 +55,8 @@ static inline int place_refused(int reported, int32_t relobj, float miss)
 void interp_reset(interp_t *b);
 /* Add a snapshot received at t_ms. Starts a new path on relobj change or teleport (the link's estimates stay). */
 void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s);
-/* State to display at local time now_ms (never earlier than in the last call). Returns 0 if the buffer is empty. */
+/* State to display at local time now_ms (never earlier than in the last call). Returns 0 if the buffer is empty. After a hold,
+ * and where heartbeats are missing, the avatar runs after the player at a bounded speed instead of hopping. */
 int  interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_t *o);
 /* The delay the link needs now; interp_sample approaches it at 10 % of the elapsed time. */
 double interp_delay(const interp_t *b, const interp_cfg_t *c);

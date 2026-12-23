@@ -17,6 +17,7 @@ static float dist3(const float *a, const float *b)
 #define DELAY_SLEW 0.1     /* the delay changes by at most this share of the elapsed time */
 #define FALL_SPEED 4.0f    /* u/s down: faster is a fall (a run down a 1:4 slope: 2.8) */
 #define STEP_MIN 0.01f     /* two snapshots closer than this show no direction */
+#define CATCH_UP 30.0f     /* u/s: an avatar left behind by an outage runs after its player (11 u/s) at this speed */
 #define GRAVITY 32.0f      /* u/s^2 (measured: jumps and walks off an edge alike) */
 #define MODE_JUMP 6
 #define TOP_MISS 0.1f      /* a flight whose top or end is this little under a height reached it (rounding, a small step) */
@@ -41,17 +42,44 @@ static int stood(const interp_t *b, const snap_t *last, const snap_t *s)
     return moving(prev) || prev->heading == last->heading;
 }
 
+static void state_at(const interp_t *b, const interp_cfg_t *c, double rt, interp_out_t *o);
+static int airborne(const snap_t *s);
+
+/* Are heartbeats missing between two snapshots that follow each other? Then the way can be longer than the time between them. */
+static int hole(const snap_t *a, const snap_t *n) { return (uint16_t)(n->seq - a->seq) > 1; }
+
+/* The avatar stands on a guess past `last` (or still there), and `s` comes: from which time of the new stretch does it go on? From
+ * the point nearest to where it stands: on a stretch that hides an outage the time of the guess can be far on. In the air only the
+ * level part tells. But never from later than the time wanted, or a guess that went too far would shorten the delay. */
+static double guess_on_path(const interp_t *b, const interp_cfg_t *c, const snap_t *last, const snap_t *s)
+{
+    interp_out_t o;
+    state_at(b, c, b->shown_ms, &o);
+    if (dist3(o.pos, last->pos) == 0 && !hole(last, s)) return b->shown_ms;         /* a stand, then a start or a teleport */
+    float dot = 0, dd = 0;
+    for (int k = 0; k < (airborne(last) ? 2 : 3); k++) {
+        float w = s->pos[k] - last->pos[k];
+        dot += w * (o.pos[k] - last->pos[k]);
+        dd += w * w;
+    }
+    if (dd < STEP_MIN * STEP_MIN) return b->shown_ms;
+    double t = last->t_ms + (s->t_ms - last->t_ms) * fminf(fmaxf(dot / dd, 0), 1);
+    return fmin(t, fmax(b->shown_ms, b->sampled_ms - b->delay_ms));
+}
+
 void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s)
 {
     if (b->count > 0) {
         snap_t *last = at(b, b->count - 1);
         if (s->relobj != last->relobj || dist3(s->pos, last->pos) > c->snap_dist) {
             b->head = b->count = 0;                /* teleport, respawn, platform change: a new path on the same link */
+            b->shown_ms = s->t_ms - c->delay_max_ms;   /* nothing of it shown yet */
         } else if (s->t_ms <= last->t_ms) {
             *last = *s;                            /* same frame: keep the newest */
             return;
         } else {
             double gap = s->t_ms - last->t_ms;
+            if (b->shown_ms > last->t_ms) b->shown_ms = guess_on_path(b, c, last, s);
             /* After an idle gap, the old snapshot is where the player stood until they started
              * moving again, not a point on a slow straight line from it. Re-time it so the
              * avatar starts moving about one nominal interval before the new snapshot. Says nothing about the link.
@@ -89,7 +117,7 @@ static uint16_t lerp_heading(uint16_t a, uint16_t b, float t)
     return (uint16_t)(a + (int)lrintf(d * t));
 }
 
-/* The delay to use now: interp_delay(), approached slowly, so that the displayed time never jumps or runs backwards. */
+/* The delay to use now: interp_delay(), approached slowly, so that the time wanted never jumps or runs backwards. */
 static double slewed_delay(interp_t *b, const interp_cfg_t *c, double now_ms)
 {
     double d = interp_delay(b, c);
@@ -175,13 +203,10 @@ static void air_guess(const interp_t *b, const snap_t *last, float s, float v[3]
     if (pos[2] <= floor) { pos[2] = floor; v[2] = 0; }
 }
 
-int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_t *o)
+/* The state at time rt of the path. The ring isn't empty. */
+static void state_at(const interp_t *b, const interp_cfg_t *c, double rt, interp_out_t *o)
 {
-    if (b->count == 0) return 0;
-    double delay = slewed_delay(b, c, now_ms);
-    double rt = now_ms - delay;
     const snap_t *first = cat(b, 0), *last = cat(b, b->count - 1);
-    o->delay_ms = delay;
     o->relobj = last->relobj;
     o->reported = 1;
 
@@ -191,7 +216,7 @@ int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_
         memcpy(o->vel, s->vel, sizeof o->vel);
         o->heading = s->heading;
         o->mode = 3;
-        return 1;
+        return;
     }
     if (rt >= last->t_ms) {
         double ex = rt - last->t_ms;
@@ -216,7 +241,7 @@ int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_
             if (o->pos[k] != last->pos[k]) o->reported = 0;
         }
         o->heading = last->heading;
-        return 1;
+        return;
     }
     for (int i = b->count - 2; i >= 0; i--) {
         const snap_t *a = cat(b, i), *n = cat(b, i + 1);
@@ -231,8 +256,54 @@ int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_
             o->pos[2] = z;
             o->heading = lerp_heading(a->heading, n->heading, t);
             o->mode = 0;
-            return 1;
+            return;
         }
     }
-    return 0; /* unreachable: rt is between first and last */
+    /* never here: rt is between first and last */
+}
+
+/* Is there a hole on the path between t0 and t1? */
+static int missing(const interp_t *b, double t0, double t1)
+{
+    for (int i = 1; i < b->count; i++) {
+        const snap_t *s = cat(b, i);
+        if (s->t_ms > t0 && hole(cat(b, i - 1), s)) return 1;
+        if (s->t_ms > t1) break;
+    }
+    return 0;
+}
+
+/* The time to show, when `rt` is wanted and the last sample was `dt` ms ago. Normally rt. After a hold rt is far ahead, and where
+ * heartbeats are missing a short time can hide a long way: then on along the path to a place at most a frame's way at CATCH_UP from
+ * here (or at the speed the player had here, if that is higher: a long fall). If the place at rt is that near, the avatar goes
+ * there and leaves out a loop. */
+static double catch_up(const interp_t *b, const interp_cfg_t *c, double rt, double dt)
+{
+    double lo = b->shown_ms;
+    if (rt - lo <= dt * (1 + DELAY_SLEW) + 0.001 && !missing(b, lo, rt)) return rt;
+    interp_out_t from, to;
+    const float zero[3] = { 0, 0, 0 };
+    state_at(b, c, lo, &from);
+    float reach = fmaxf(CATCH_UP, dist3(from.vel, zero)) * (float)(dt / 1000);
+    state_at(b, c, rt, &to);
+    if (dist3(from.pos, to.pos) <= reach) return rt;
+    double hi = rt;
+    for (int i = 0; i < 40; i++) {                       /* to the end: a frame's reach can be a hair of a steep stretch */
+        double mid = (lo + hi) / 2;
+        state_at(b, c, mid, &to);
+        if (dist3(from.pos, to.pos) <= reach) lo = mid; else hi = mid;
+    }
+    return lo;
+}
+
+int interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_t *o)
+{
+    if (b->count == 0) return 0;
+    int sampled = b->delay_ms > 0;
+    double dt = now_ms - b->sampled_ms, rt = now_ms - slewed_delay(b, c, now_ms);
+    if (sampled) rt = catch_up(b, c, rt, dt);
+    state_at(b, c, rt, o);
+    o->delay_ms = now_ms - rt;
+    b->shown_ms = fmin(rt, cat(b, b->count - 1)->t_ms + c->max_extrap_ms);
+    return 1;
 }
