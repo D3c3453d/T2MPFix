@@ -51,8 +51,8 @@ static int hole(const snap_t *a, const snap_t *n) { return (uint16_t)(n->seq - a
 
 /* The avatar stands on a guess past `last` (or still there), and `s` comes: from which time of the new stretch does it go on? From
  * the point nearest to where it stands: on a stretch that hides an outage the time of the guess can be far on. In the air only the
- * level part is used (interp_push compares the whole distance); without a level way (an exactly vertical fall) the guess keeps its
- * time, which can hop. Never from later than the time wanted, or a guess that went too far would shorten the delay. */
+ * level part is used (interp_push compares the whole distance); with less than STEP_MIN of level way (a vertical fall or jump) the
+ * guess keeps its time. Never from later than the time wanted, or a guess that went too far would shorten the delay. */
 static double guess_on_path(const interp_t *b, const interp_cfg_t *c, const snap_t *last, const snap_t *s)
 {
     interp_out_t o;
@@ -72,7 +72,7 @@ static double guess_on_path(const interp_t *b, const interp_cfg_t *c, const snap
 void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s)
 {
     interp_out_t guess;                            /* where the avatar stands, on a guess in the air */
-    double guess_ms = 0;                           /* its time (0: no such guess) */
+    double guess_ms = 0, last_ms = 0;              /* its time (0: no such guess), and the time of the snapshot before it */
     if (b->count > 0) {
         snap_t *last = at(b, b->count - 1);
         if (s->relobj != last->relobj || dist3(s->pos, last->pos) > c->snap_dist) {
@@ -84,7 +84,7 @@ void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s)
         } else {
             double gap = s->t_ms - last->t_ms;
             if (b->shown_ms > last->t_ms) {
-                if (airborne(last)) { guess_ms = b->shown_ms; state_at(b, c, guess_ms, &guess); }
+                if (airborne(last)) { last_ms = last->t_ms; guess_ms = b->shown_ms; state_at(b, c, guess_ms, &guess); }
                 b->shown_ms = guess_on_path(b, c, last, s);
             }
             /* After an idle gap, the old snapshot is where the player stood until they started
@@ -108,12 +108,14 @@ void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s)
     if (b->count == INTERP_SLOTS) { b->head = (b->head + 1) % INTERP_SLOTS; b->count--; }
     *at(b, b->count++) = *s;
     if (guess_ms > 0) {
-        /* The level part says little about a jump on the spot: of its time and the guess's own, the one that leaves the avatar nearer
-         * to where it stands. */
+        /* The level part says little about a jump on the spot or a vertical fall: of its time, the guess's own and the last snapshot's
+         * (off an edge the guess stayed there), the one that leaves the avatar nearest to where it stands. */
         interp_out_t level, kept;
         state_at(b, c, b->shown_ms, &level);
         state_at(b, c, guess_ms, &kept);
-        if (dist3(kept.pos, guess.pos) < dist3(level.pos, guess.pos)) b->shown_ms = guess_ms;
+        if (dist3(kept.pos, guess.pos) < dist3(level.pos, guess.pos)) { b->shown_ms = guess_ms; level = kept; }
+        state_at(b, c, last_ms, &kept);
+        if (dist3(kept.pos, guess.pos) < dist3(level.pos, guess.pos)) b->shown_ms = last_ms;
     }
 }
 
@@ -291,7 +293,7 @@ static int missing(const interp_t *b, double t0, double t1)
 /* The time to show, when `rt` is wanted and the last sample was `dt` ms ago. Normally rt. After a hold rt is far ahead, and where
  * heartbeats are missing a short time can hide a long way: then on along the path to a place at most a frame's way at CATCH_UP from
  * the path's place at shown_ms (or at the speed the player had there, if that is higher: a long fall). If the place at rt is that
- * near, the avatar goes there and leaves out a loop. */
+ * near, the avatar goes there and leaves out a loop. Only a step of the path itself is crossed whole, up to TOP_MISS more. */
 static double catch_up(const interp_t *b, const interp_cfg_t *c, double rt, double dt)
 {
     double lo = b->shown_ms;
@@ -307,6 +309,11 @@ static double catch_up(const interp_t *b, const interp_cfg_t *c, double rt, doub
         double mid = (lo + hi) / 2;
         state_at(b, c, mid, &to);
         if (dist3(from.pos, to.pos) <= reach) lo = mid; else hi = mid;
+    }
+    if (lo - b->shown_ms < 1e-6) {                       /* a step of the path itself (flight_z, at a landing or an edge: up to TOP_MISS):
+                                                          * cross it, or frames shorter than TOP_MISS / CATCH_UP get stuck here */
+        state_at(b, c, hi, &to);
+        if (dist3(from.pos, to.pos) <= reach + TOP_MISS) return hi;
     }
     return lo;
 }

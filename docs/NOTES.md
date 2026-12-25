@@ -141,6 +141,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [Bursts, stalls, blackouts, unequal links and lifts under loss: stock and fixed (2026-12-22, `f4b3c4ec…`, refine item 9b)](results/2026-12-22-harder-network.md)
 - [After an outage the avatar runs after its player instead of hopping (2026-12-23, `a847b852…`, refine item 9c)](results/2026-12-23-catch-up-after-an-outage.md)
 - [A nearly vertical jump no longer drops back when a guess ends (2026-12-23, `982db3a1…`, follow-up to item 9c)](results/2026-12-23-jump-on-the-spot.md)
+- [The catch-up no longer stalls at a landing above ~300 fps nor hops in a vertical fall (2026-12-25, `51f8f805…`, refine item 9d)](results/2026-12-25-catch-up-leftovers.md)
 
 ## Stock steering reads uninitialized stack (fixed by `steer_fix`)
 

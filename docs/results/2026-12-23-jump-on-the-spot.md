@@ -41,4 +41,4 @@ It is rare: at 150±75/20 % 86 frames differ in 80 runs of 3 minutes.
 steps in 1 of 2500 runs of repeated jumps (+0.16) and in 28 of 2500 jumps that turn hard in the air (at most +0.23); a second simulation found up to +0.9 at 30 fps (rare), none more than 0.1 worse than before item 9c; no longer freeze, no permanent lag, the avatar never ahead of its delay.
 
 ## Limits
-The stall above ~300 fps and the hop in a vertical fall (`2026-12-23-catch-up-after-an-outage.md`, Limits) are not touched.
+The stall above ~300 fps and the hop in a vertical fall (`2026-12-23-catch-up-after-an-outage.md`, Limits) are not touched (fixed on 2026-12-25: `2026-12-25-catch-up-leftovers.md`).

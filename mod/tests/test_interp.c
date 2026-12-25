@@ -1166,8 +1166,126 @@ static void test_guess_or_level(void)
     CHECK(gb.shown_ms < 1970, "from the ground: from %.2f, want under 1970", gb.shown_ms);
 }
 
+/* ---- item 9d ---- */
+/* a jump at 11 u/s from 2000 onto a ledge 'up' above (it is reached at the top of the flight, 2.806, or on the way down); heartbeats lost from 50 to 400 ms after
+ * take-off. stop > 0: the player stands from then on and sends 4 more. Longest time the avatar stands still, off the newest snapshot, though the path goes on */
+static float ledge_most, ledge_off;
+static double lost0 = 2000;
+static double ledge_stall(double fps, float up, double stop, double t0)
+{
+    double dt = 1000 / fps, still = 0, most = 0, next = 0; int seq = 0, rest = 0;
+    float over = 13.4f * 13.4f / 64 - up, land = 2000 + 1000 * (13.4f + sqrtf(64 * fmaxf(over, 0))) / 32, prev[3] = { 0, 0, 0 };
+    interp_reset(&gb); ledge_most = 0;
+    for (double t = 0; t < 6000; t += dt) {
+        for (; next <= t; next += 50) {
+            double w = stop > 0 && next > stop ? stop : next, s = (next - 2000) / 1000; int air = next >= 2000 && next < land, run = w == next;
+            seq++;
+            if (!run && ++rest > 4) continue;
+            if (next > lost0 && next <= 2400) continue;
+            snap_t h = { t0 + t, { (float)(w * 0.011), 0, air ? (float)(13.4 * s - 16 * s * s) : next < land ? 0 : up }, { run ? 11 : 0, 0, air ? (float)(13.4 - 32 * s) : 0 },
+                         0, 0, (uint8_t)(air ? 6 : 0), (uint16_t)seq };
+            interp_push(&gb, &CFG, &h);
+        }
+        interp_sample(&gb, &CFG, t0 + t, &go);
+        const snap_t *nw = &gb.s[(gb.head + gb.count - 1) % INTERP_SLOTS];
+        float dx = go.pos[0] - prev[0], dz = go.pos[2] - prev[2], step = sqrtf(dx * dx + dz * dz);
+        ledge_off = hypotf(go.pos[0] - nw->pos[0], go.pos[2] - nw->pos[2]);
+        if (t > 500 && step < 1e-4f && gb.shown_ms < nw->t_ms - 1 && ledge_off > 0.05f) still += dt; else still = 0;
+        if (still > most) most = still;
+        if (t > 2000) ledge_most = fmaxf(ledge_most, step - (float)(30 * dt / 1000));
+        memcpy(prev, go.pos, sizeof prev);
+    }
+    return most;
+}
+static void test_step_at_a_landing(void)
+{
+    static const double FPS[] = { 100, 320, 500, 1000 };
+    for (int i = 0; i < 4; i++) for (int far = 0; far < 2; far++) {
+        double t0 = far ? 2.6e9 : 0, still = ledge_stall(FPS[i], 2.90f, 0, t0);        /* also a month after the PC's start */
+        CHECK(still < 20, "%.0f fps: the avatar stands for %.0f ms", FPS[i], still);
+        CHECK(ledge_most < 0.11f, "%.0f fps: a step %.3f over the bound", FPS[i], ledge_most);
+        still = ledge_stall(FPS[i], 2.90f, 2600, t0);                                 /* the player stops on the ledge: the avatar gets there */
+        CHECK(still < 20 && ledge_off < 0.01f, "%.0f fps, a stop: stands for %.0f ms, ends %.2f off", FPS[i], still, ledge_off);
+    }
+}
+/* a landing's step that fits in a frame's reach (up to 300 fps) isn't added to the frame's own way: it is crossed from the edge */
+static void test_step_waits_for_the_edge(void)
+{
+    static const double FPS[] = { 144, 250 };
+    for (int i = 0; i < 2; i++) for (int up = 282; up <= 290; up++) for (int k = 0; k < 8; k++) {
+        ledge_stall(FPS[i], (float)up / 100, 0, k * 0.7);
+        CHECK(ledge_most < 0.005f, "%.0f fps, ledge %.2f: a step %.3f over the bound", FPS[i], up / 100.0, ledge_most);
+    }
+}
+/* the same step where a player walks off an edge: the heartbeats from 1950 to 2250 are lost, and the flight back from the next one ends 0.05 under
+ * the edge. They land 3 below at 2433 and stand there: the avatar gets there too */
+static void test_step_at_an_edge(void)
+{
+    static const double FPS[] = { 100, 320, 500, 1000 };
+    for (int i = 0; i < 4; i++) {
+        double dt = 1000 / FPS[i], next = 0; float prev[3] = { 0, 0, 0 }, most = 0;
+        interp_reset(&gb);
+        for (double t = 0; t < 4000; t += dt) {
+            for (; next <= t; next += 50) {
+                double s = (next - 2000) / 1000; int air = next > 2000 && next < 2433;
+                if ((next > 1900 && next < 2300) || next > 2650) continue;
+                hb(t, (float)(fmin(next, 2433) * 0.004), next <= 2000 ? 0 : air ? (float)(-16 * s * s - 0.05) : -3, next < 2433 ? 4 : 0, air ? (float)(-32 * s) : 0, 0, (int)(next / 50));
+            }
+            interp_sample(&gb, &CFG, t, &go);
+            float dx = go.pos[0] - prev[0], dz = go.pos[2] - prev[2];
+            if (t > 0) most = fmaxf(most, sqrtf(dx * dx + dz * dz) - (float)(30 * dt / 1000));
+            memcpy(prev, go.pos, sizeof prev);
+        }
+        CHECK(fabsf(go.pos[2] + 3) < 0.01f && most < 0.11f, "%.0f fps: ends at %.2f, want -3; a step %.2f over the bound", FPS[i], go.pos[2], most);
+    }
+}
+/* a drop of 18 with level speed vx, heartbeats lost from 'cut' for 'gap' ms: largest step beyond 30 u/s or the fall's own speed */
+static float fall_step(float vx, double cut, double gap, double dt)
+{
+    float prev[3] = { 0, 0, 0 }, most = 0; double land = 2000 + 1000 * sqrt(18 / 16.0), next = 0;
+    interp_reset(&gb);
+    for (double t = 0; t < 5000; t += dt) {
+        for (; next <= t; next += 50) {
+            double s = (next - 2000) / 1000; int air = s >= 0 && next < land;
+            if (next >= cut && next < cut + gap) continue;
+            hb(t, vx * (float)next / 1000, s < 0 ? 0 : air ? (float)(-16 * s * s) : -18, vx, air ? (float)(-32 * s) : 0, 0, (int)(next / 50));
+        }
+        interp_sample(&gb, &CFG, t, &go);
+        float dx = go.pos[0] - prev[0], dz = go.pos[2] - prev[2];
+        if (t > 0) most = fmaxf(most, sqrtf(dx * dx + dz * dz) - (float)(34 * dt / 1000));
+        memcpy(prev, go.pos, sizeof prev);
+    }
+    return most;
+}
+static void test_vertical_fall(void)
+{
+    static const double DT[] = { 1, 5, 10, 33 };
+    for (int i = 0; i < 4; i++) for (int cut = 2150; cut <= 3000; cut += 50) for (int gap = 100; gap <= 700; gap += 100) {
+        float m = fall_step(0, cut, gap, DT[i]);
+        CHECK(m < (DT[i] > 10 ? 0.5f : 0.15f), "vertical, lost %d + %d, dt %.0f: a step %.2f over the bound", cut, gap, DT[i], m);
+    }
+}
+
+/* of the three candidate times the nearest wins, not the last one compared (kills "level = kept" dropped) */
+static void test_nearest_of_three(void)
+{
+    interp_reset(&gb);
+    for (int t = 1500; t <= 2350; t += 10) {
+        int air = t >= 1900;
+        if (t % 50 == 0 && t < 2000) hb(t, t * 0.001f, air ? (t - 1900) * 0.013f : 0, 1, air ? 13 : 0, air ? 6 : 0, t / 50);
+        interp_sample(&gb, &CFG, t, &go);
+    }
+    hb(2355, 1.95f + 0.09f, 3.3f, 1, 0, 0, 47);
+    CHECK(gb.shown_ms == 2050, "from %.2f, want the guess's own 2050", gb.shown_ms);
+}
+
 int main(void)
 {
+    test_nearest_of_three();
+    test_step_at_a_landing();
+    test_step_waits_for_the_edge();
+    test_step_at_an_edge();
+    test_vertical_fall();
     test_jump_that_drifts();
     test_guess_or_level();
     test_guess_on_path();
