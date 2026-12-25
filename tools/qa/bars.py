@@ -34,7 +34,7 @@ COMMON = [
 LOCAL_MODE = [
     ('mode_mismatch_frames', '==', 0, 'healthy 0 on localhost in every scenario'),
     ('mode_missed', '==', 0, 'healthy 0 on localhost in every scenario'),
-    ('mode_lag_ms_max', '<', 60, 'healthy 19-24 ms on localhost in every scenario'),
+    ('mode_lag_ms_max', '<', 60, 'healthy 19-29 ms on localhost in every scenario'),
 ]
 NET = [   # the mode bars were report-only until item 9a: the old netsim filled the mode at arrival (241-1501 mismatch frames)
     ('mode_mismatch_frames', '==', 0, 'healthy 0 (DLL d87924d3 and its netsim: 241-1501)'),
@@ -51,7 +51,7 @@ FIXED = [
     ('freeze_max_ms', '<', 300, 'healthy 0 / 12-78 (localhost / 60); freezing 1.35 s: 1350'),
     ('rest_stops_off', '==', 0, 'healthy 0 (stock-like 5-7 of 7)'),
     ('rest_err_max', '<', 0.2, 'healthy 0.046-0.049; two lost "stopped" heartbeats leave 0.24 (item 7)'),
-    ('path_len_ratio', 'range', (0.9, 1.15), 'healthy 1.000-1.054; stock-like 1.110-1.208'),
+    ('path_len_ratio', 'range', (0.9, 1.15), 'healthy 0.996-1.054; stock-like 1.110-1.254'),
 ]
 SEND_FIX = [   # what send_fix sends (refine item 7b)
     ('stops_sent', '>=', 3, 'the walker stops 6 times in 70 s: fewer and the next bar proves nothing'),
@@ -60,7 +60,7 @@ SEND_FIX = [   # what send_fix sends (refine item 7b)
 STOCK_RATE = [('heartbeats_per_s', 'range', (0.5, 3), 'a sender without send_fix: healthy 1.3-1.4 hb/s; none: 0')]
 REPORT_FIXED = [
     ('path_dev_before_max', 'R.before, one engine frame after R.after: which one the player sees is Unknown (bars on '
-                            'R.after; healthy 0.122-0.200)'),
+                            'R.after; healthy 0.122-0.200, at 150+-75 ms/10 % up to 0.283)'),
 ]
 NO_FALLBACK = [('moving_fallback', '==', 0, 'healthy 0: the walker fits everywhere it walks, so recv_fix never has to place it; before '
                                             'item 5ca 0-2 at 10 % loss, each into a wall')]
@@ -78,23 +78,23 @@ def merged(*groups):
 
 BARS = {
     'stock': merged(COMMON, LOCAL_MODE, STOCK_RATE, [
-        ('path_dev_max', '>', 1.0, 'the control must show the bug: healthy 7.62-7.85'),
-        ('freeze_max_ms', '>', 1000, 'the second sign of the bug (session 1): healthy 2263-2658'),
+        ('path_dev_max', '>', 1.0, 'the control must show the bug: healthy 7.40-7.91'),
+        ('freeze_max_ms', '>', 1000, 'the second sign of the bug (session 1): healthy 2073-2708'),
         ('fixed_frames', '==', 0, 'stock steering')]),
     'fixed': merged(COMMON, LOCAL_MODE, FIXED, SEND_FIX, [
         ('lag_ms_p95', '<', 300, 'healthy 113-114; 1.4 s late: > 1400'),
         ('speed_err_p95', '<', 1.5, 'healthy 0.52-0.56 (session 1: < 1.5)'),
-        ('hb_gap_moving_max_ms', '<', 300, 'healthy 69-70; stock rate ~2000'),
+        ('hb_gap_moving_max_ms', '<', 300, 'healthy 68-80; stock rate ~2000'),
         ('heartbeats_per_s', '>=', 10, 'send_fix: healthy 16.6'),
-        ('facing_err_max', '<', 10, 'healthy 4.5-4.8 deg'),
+        ('facing_err_max', '<', 10, 'healthy 4.5-5.1 deg'),
         ('moving_interpolated', 'eq', 'moving_frames', 'healthy: every moving frame interpolated on localhost'),
         ('moving_fallback', '==', 0, 'healthy 0'),
         ('frozen_moving_pct', '<', 1, 'healthy 0-0.04 % on localhost (the loss stutter of item 5b needs loss)')]),
     'fixed_net60': merged(COMMON, FIXED, SEND_FIX, NET, NO_FALLBACK, [
         ('path_dev_max', '<', 0.5, 'healthy 0.054-0.300'),
-        ('lag_ms_p95', '<', 400, 'healthy 241-242'),
+        ('lag_ms_p95', '<', 400, 'healthy 239-243'),
         ('speed_err_p95', '<', 4, 'healthy 2.39-2.71 (session 1: < 4)'),
-        ('hb_gap_moving_max_ms', '<', 500, 'healthy 143-211'),
+        ('hb_gap_moving_max_ms', '<', 500, 'healthy 134-211'),
         ('heartbeats_per_s', '>=', 10, 'healthy 15.8-16.0'),
         ('facing_err_max', '<', 10, 'healthy 3.8-6.4 deg'),
         # the loss stutter (refine item 5b; before it, DLLs to d218d033: frozen 1.12-1.52 %)
@@ -135,10 +135,10 @@ BARS = {
     'recv_only': merged(COMMON, LOCAL_MODE, STOCK_RATE, [
         ('fixed_frames', '==', 0, 'a stock-rate sender is never interpolated')]),
     'steer_only': merged(COMMON, LOCAL_MODE, STOCK_RATE, [
-        ('path_dev_max', '<', 4, 'healthy 2.97-3.01 (stock 7.6-7.9)'),
+        ('path_dev_max', '<', 4, 'healthy 2.97-3.57 (stock 7.4-7.9)'),
         ('fixed_frames', '==', 0, 'no recv_fix')]),
     'mixed': merged(COMMON, LOCAL_MODE, STOCK_RATE, [
-        ('path_dev_max', '<', 4, 'healthy 3.04-3.07: the observer steer_fix on a sender without T2MPFix'),
+        ('path_dev_max', '<', 4, 'healthy 3.03-3.75: the observer steer_fix on a sender without T2MPFix'),
         ('fixed_frames', '==', 0, 'no recv_fix on a stock-rate sender')]),
 }
 REPORT = {

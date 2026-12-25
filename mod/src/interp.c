@@ -51,8 +51,8 @@ static int hole(const snap_t *a, const snap_t *n) { return (uint16_t)(n->seq - a
 
 /* The avatar stands on a guess past `last` (or still there), and `s` comes: from which time of the new stretch does it go on? From
  * the point nearest to where it stands: on a stretch that hides an outage the time of the guess can be far on. In the air only the
- * level part is used (interp_push compares the whole distance). But never from later than the time wanted, or a guess that went too far would
- * shorten the delay. */
+ * level part is used (interp_push compares the whole distance); without a level way (an exactly vertical fall) the guess keeps its
+ * time, which can hop. Never from later than the time wanted, or a guess that went too far would shorten the delay. */
 static double guess_on_path(const interp_t *b, const interp_cfg_t *c, const snap_t *last, const snap_t *s)
 {
     interp_out_t o;

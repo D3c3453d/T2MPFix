@@ -57,7 +57,7 @@ void interp_reset(interp_t *b);
 void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s);
 /* State to display at local time now_ms (never earlier than in the last call). Returns 0 if the buffer is empty. After a hold,
  * and where heartbeats are missing, the avatar runs after the player at 30 u/s (faster in a long fall) instead of hopping all the
- * way; a snap, or a guess that was wrong, can still make a step. */
+ * way; a snap, or a guess that was wrong, can still make a step. Above ~300 fps it can stall at a landing (flight_z's step). */
 int  interp_sample(interp_t *b, const interp_cfg_t *c, double now_ms, interp_out_t *o);
 /* The delay the link needs now; interp_sample approaches it at 10 % of the elapsed time. */
 double interp_delay(const interp_t *b, const interp_cfg_t *c);

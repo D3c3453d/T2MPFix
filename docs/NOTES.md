@@ -100,7 +100,7 @@ it (see "Normal quit and DLL lifetime").
      see "Sender classification by seq rate"): per remote player, buffer received states (receive time, pos, vel, heading) and show the
      state at now − delay (delay = 1.5 × mean gap + 2 × jitter, clamped 60..300 ms, changing by at most 10 % of the elapsed time; a gap over 150 ms counts
      as a stand only after a snapshot at rest; across a gap over 100 ms a jump or a fall follows gravity from the airborne end's
-     velocity; after a hold, and where heartbeats are missing, it catches up along the path at 30 units/s at most). The interpolated state is written into the ghost's prediction block and flag 0x200000 makes the
+     velocity; after a hold, and where heartbeats are missing, it catches up along the path at 30 units/s, faster only in a long fall). The interpolated state is written into the ghost's prediction block and flag 0x200000 makes the
      stock steer code warp there. Past the newest state the avatar goes on for at most 100 ms along the last step, not along the heartbeat's
      velocity (along a wall that points into it), slowing down; in the air along the flight, not below the ground it began on. If the warp refused (the avatar's body doesn't fit: its one
      sphere stays at standing height when the player crouches) a place the sender reported, not relative to a lift, `0x559c30`
