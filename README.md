@@ -198,6 +198,8 @@ check it and publish it.
   swim, climb).
 - `python3 -I tools/qa/test_lanes.py`: the lane helpers (evidence keeping, run metadata, FM hash, the DLL's exit
   line); no game needed.
+- `python3 -I tools/qa/test_scripts.py`: the shell scripts below, run with a stand-in for the game: failed launches,
+  repeated modes, partial runs, quits; no game needed.
 - `python3 -I tools/testmap/test_testmap.py`: the test FM's spec and generator, `gen.py --check`, and the judges of
   `tools/qa/testmap.py` on made-up telemetry (set `TESTMAP_TEMPLATE` to also test a generation).
 - `tools/qa/lava.sh <0|1>`: `damage_fix` on Soulforge's lava (host alone, needs the host lane; the QA command

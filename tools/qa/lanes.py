@@ -18,6 +18,7 @@
                                                                      netsim) are what was asked
   python3 -I lanes.py parse_netsim 150,75,10 [reorder]               exit 1 unless NETSIM is delay,jitter,loss[,seed]
                                                                      (and NET_REORDER 0, 1 or empty; 1 needs NETSIM)
+  python3 -I lanes.py check_modes stock fixed                        exit 1 unless every setup mode is known and given once
   python3 -I lanes.py crashes <marker file>                          crash dumps in results/ newer than the marker
 
 Every command exits 1 when it returns False or meets a bad argument. setup first moves each lane's evidence of the previous run (T2MPFix.log, T2MPFix_tel.csv, crash.dmp, qa_status.txt)
@@ -150,6 +151,15 @@ def fm_active(d):
         if m:
             return m.group(1)
     return None
+
+
+def check_modes(*modes):
+    """CLI, before any lane is touched: at least one setup mode, each known and only once (a repeated one would write both runs into
+    one results folder). ValueError if not."""
+    unknown, repeated = [m for m in modes if m not in MODES], sorted({m for m in modes if modes.count(m) > 1})
+    if not modes or unknown or repeated:
+        raise ValueError(f'modes {" ".join(modes) or "(none)"}: unknown {unknown}, repeated {repeated}; want {" ".join(MODES)}, each once')
+    return True
 
 
 def git_describe():
@@ -410,7 +420,8 @@ def check_ran(mode, *lane_bots):
     """CLI, after launch, with setup's arguments and env: each lane holds the ini setup would write and the DLL in
     mod/build/, and its log (from this launch: launch refuses a lane with an old log) shows those fixes active,
     the hooks in place and the netsim asked for (log_problems). Prints one line per lane; False if any is wrong.
-    The DLL is checked by its file, not by what loaded (the log names no build): a copy failed at setup is caught."""
+    The log names no build, but the DLL's file is the one that loaded: only our DLL writes that log, Windows finds it next to the
+    exe, and a loaded DLL's file can't be replaced (setup's copy fails while the game runs)."""
     build = sha256(f'{ROOT}/mod/build/dinput.dll')
     ok = True
     for lane, _, ini_text in [expected_ini(mode, lb) for lb in lane_bots]:
@@ -463,14 +474,13 @@ def netsim_problems(exits):
 
 
 def check_quits(marker, results=None):
-    """CLI (regress.sh): every run_ab run folder newer than the marker (one with a summary.json or quit.txt; not the
-    killed mixed run) ended with a normal quit of both games: its quit.txt says "<lane>: quit after" for host and
+    """CLI (regress.sh): every run folder newer than the marker (one with a summary.json or quit.txt) ended with a normal quit of both games: its quit.txt says "<lane>: quit after" for host and
     client1 (quit_games writes "still running" or "not running before the quit" there, which the logs don't show),
     and both copied logs' exit lines say 'process exit' and show netsim ran where meta.json's ini asks for it
     (netsim_problems). Prints one line; False if a run fails or there is none."""
     results = results or RESULTS
     t = os.path.getmtime(marker)
-    runs = sorted(d for d in glob.glob(os.path.join(results, '*/')) if '_mixed' not in d and os.path.basename(d[:-1]) != 'lanes'
+    runs = sorted(d for d in glob.glob(os.path.join(results, '*/')) if os.path.basename(d[:-1]) != 'lanes'
                   and any(os.path.exists(d + f) and os.path.getmtime(d + f) > t for f in ('summary.json', 'quit.txt')))
     bad = []
     for d in runs:
@@ -579,13 +589,23 @@ def place(lane, shot=''):
     ps('place.ps1', '-ProcId', str(pid_of(lane)), '-X', str(x), '-Y', str(y), *(['-Shot', shot] if shot else []))
 
 
+QA_LINES, QA_LINE_MAX = 64, 159   # qa.c tick(): its queue; a longer line's rest runs as a command of its own, lines past the 64th are lost
+
+
 def qa(lane, cmds, wait=True):
+    """Run the ';'-separated QA commands in the lane; with wait, until they are done -> qa_status.txt's text (None after 60 s).
+    ValueError, with nothing written, if the DLL would split or lose one."""
+    lines = [c.strip() for c in cmds.split(';') if c.strip()]
+    long = [c for c in lines if len(c.encode()) > QA_LINE_MAX]
+    if long or sum(not c.startswith('#') for c in lines) > QA_LINES:
+        raise ValueError(f'qa {lane}: {len(lines)} commands, {len(long)} too long ({long[:1]}): the DLL takes {QA_LINES} of {QA_LINE_MAX} '
+                         'characters at once')
     path = f'{TEST}/{lane}/qa_cmd.txt'
     status = f'{TEST}/{lane}/qa_status.txt'
     if os.path.exists(status):
         os.remove(status)
     with open(path + '.tmp', 'w') as f:
-        f.write('\n'.join(c.strip() for c in cmds.split(';') if c.strip()) + '\n')
+        f.write('\n'.join(lines) + '\n')
     os.replace(path + '.tmp', path)
     if wait:
         for _ in range(600):

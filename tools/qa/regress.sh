@@ -8,7 +8,7 @@
 #   steer_only: the stock sender's avatar is pulled toward the prediction
 #   every scenario: >= 60 s, no warning, the avatar missing < 0.5 s in all and never 200 ms at once, its path length,
 #     heading, rests and (localhost) mode
-#   normal quit: every run_ab run ends with `cmd quit_game` on both games; each log's exit line must say "process
+#   normal quit: every run ends with `cmd quit_game` on both games; each log's exit line must say "process
 #     exit" (the DLL stayed loaded until the process ended: no unload under live hooks, no crash at exit), a net run's
 #     "netsim delayed N" N > 0, and each run's quit.txt must show both games quit (lanes.py check_quits)
 #   every run: run_ab.sh exits 0 (setup, launch, what ran: lanes.py check_ran, quit, analyze); its FAIL and retry lines
@@ -26,7 +26,9 @@ trap 'rm -f "$marker"' EXIT
 check() { # scenario name json: the scenario's bars (bars.py: every metric, each with its derivation)
   python3 -I bars.py "$1" "$3" "$2" || fail=1
 }
-latest() { ls -d results/*_"$1" | tail -1; }
+latest() {   # <mode>_<mover>[_net…]: this regress's own run folder; none if that run gave no result (never an older one)
+  local d; d=$(find results -maxdepth 1 -name "*_$1" -newer "$marker" | sort | tail -1); echo "${d:-results/no_run_of_$1}"
+}
 ab() {   # run_ab.sh arguments: its output goes to results/<stamp>_regress_run_ab.txt; its FAIL and retry lines are printed
   local log=results/$(date +%Y%m%d_%H%M%S)_regress_run_ab.txt
   ./run_ab.sh "$@" > "$log" 2>&1 || { echo "FAIL run_ab.sh $* (exit 1; $log)"; fail=1; }
@@ -45,27 +47,36 @@ check send_only "send_fix only" "$(latest send_only_client1)/summary.json"
 check recv_only "recv_fix only" "$(latest recv_only_client1)/summary.json"
 check steer_only "steer_fix only" "$(latest steer_only_client1)/summary.json"
 
-# mixed: the moving player runs stock (no T2MPFix), the observer runs T2MPFix; killed at the end (no exit line)
+# mixed: the moving player runs stock (no T2MPFix), the observer runs T2MPFix
 mixed() {
   python3 -I lanes.py kill || return 1
   python3 -I lanes.py setup fixed host:idle client1:walker:stock >/dev/null || return 1
   python3 -I lanes.py meta host client1 "$out/meta.json"
-  python3 -I lanes.py launch host client1 >/dev/null || return 1
+  local launched
+  launched=$(python3 -I lanes.py launch host client1) || { echo "mixed: $launched"; return 1; }
   python3 -I lanes.py check_ran fixed host:idle client1:walker:stock > "$out/ran.txt" || return 1
   python3 -I lanes.py start_session host client1 >/dev/null
   python3 -I lanes.py wait_ingame host client1 60 >/dev/null || { echo "mixed: session did not start"; return 1; }
 }
 out=results/$(date +%Y%m%d_%H%M%S)_mixed; mkdir -p "$out"
-mixed || { echo "FAIL mixed: setup, launch, check_ran ($(grep FAIL "$out/ran.txt" 2>/dev/null | tr '\n' ' ')) or start"; fail=1; }
-python3 -I -c "import time; time.sleep(70)"
+if mixed; then
+  sleep 70
+  python3 -I lanes.py quit_games client1 host > "$out/quit.txt" ||
+    { echo "FAIL mixed: normal quit: $(tr '\n' ' ' < "$out/quit.txt")"; fail=1; }
+  for l in host client1; do
+    cp $test/$l/T2MPFix_tel.csv "$out/${l}_tel.csv" || fail=1
+    cp $test/$l/T2MPFix.log "$out/${l}_T2MPFix.log" || fail=1
+  done
+  python3 -I analyze.py "$out/client1_tel.csv" "$out/host_tel.csv" --json "$out/summary.json" \
+    --meta "$out/meta.json" >/dev/null || { echo "FAIL mixed: analyze.py"; fail=1; }
+  check mixed "mixed (mover without fix)" "$out/summary.json"
+else
+  echo "FAIL mixed: setup, launch, check_ran ($(grep FAIL "$out/ran.txt" 2>/dev/null | tr '\n' ' ')) or start"; fail=1
+fi
 for l in host client1; do
-  cp $test/$l/T2MPFix_tel.csv "$out/${l}_tel.csv"
   [ -f $test/$l/crash.dmp ] && echo "CRASH $l" && cp $test/$l/crash.dmp "$out/${l}_crash.dmp" && fail=1
 done
 python3 -I lanes.py kill || fail=1
-python3 -I analyze.py "$out/client1_tel.csv" "$out/host_tel.csv" --json "$out/summary.json" \
-  --meta "$out/meta.json" >/dev/null
-check mixed "mixed (mover without fix)" "$out/summary.json"
 python3 -I lanes.py check_quits "$marker" || fail=1
 python3 -I lanes.py crashes "$marker" || fail=1
 [ $fail = 0 ] && echo "ALL PASS" || echo "SOME FAILED"

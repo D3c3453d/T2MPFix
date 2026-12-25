@@ -55,6 +55,10 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                measured from stored runs: |xy| <= 0.4 (1.0 for an avatar recv_fix does not steer on most frames) and z
                within 0.15 of the AvatarZOffset (1.41, or the value measured from matched heartbeats H.z - S.z). A shift along the path looks like lag and
                is absorbed, so only displacements no lag explains (across turns) reach the xy part.
+               offset_near = the share of frames within 0.15 of that height, where the true height didn't change for 1.5 s
+               (None: hardly any). A stock-steered avatar sits 1.5-4 units low for ~12 s after some jumps, so it is judged by
+               that share (>= 0.25) and its z is the median of those frames; one recv_fix steers, or without such frames, by
+               its height at the one lag that fits the run best.
   ghost        the receiver's object for the sender: the one whose received heartbeats (H rows) match the
                sender's sent ones (S rows: same seq, same x/y, z + 0..3), else the track closest to the true
                path. Several candidates within half the best score (players standing at one spawn send the
@@ -65,7 +69,7 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                heartbeats (or a window edge). r_gap_max_ms: the longest gap between the ghost's R rows, the
                window's edges included; avatar_missing_ms: the sum of those gaps longer than MISSING_GAP (100 ms).
   relobj       S/H flags 0x400 (position relative to the object the player stands on: lift, platform) and
-               0x4 (that object changed). Derived from the disassembly, not yet seen in game. relobj_seconds
+               0x4 (that object changed). Derived from the disassembly, seen in game (session 3). relobj_seconds
                is the receiver's time whose latest heartbeat had 0x400; sends_relobj_per_s the sender's rate then.
   lift_*       (telemetry since refine item 3b: L rows carry the sender's relobj and its world position, R rows the
                receiver's) on the receiver's frames whose ghost is relative to an object (R relobj != 0, a lift):
@@ -142,6 +146,9 @@ ZOFF = 1.41            # AvatarZOffset seen in every stored run (H.z - S.z, and 
 OFF_XY_MAX = 0.4       # an avatar recv_fix steers (over half the frames): 0.00 in every stored run (101 until 2026-12-15)
 OFF_XY_STOCK = 1.0     # a stock-steered one: 75 stored runs <= 0.43, one 0.73 (it cuts corners, which biases the median)
 OFF_Z_TOL = 0.15       # stored runs: z 1.35..1.41
+OFF_FLAT_MIN = 20      # of ~400 frames: fewer on flat ground (a player who jumps all the time) give no share
+OFF_NEAR_MIN = 0.25    # a stock-steered avatar must spend this share of the frames on flat ground within OFF_Z_TOL of the right height:
+                       # 130 stored runs 0.40..0.89 (it sits 1.5-4 units low for ~12 s after some jumps, so its median height is no measure)
 MOVING = 2.0           # u/s: the true player counts as moving
 TELEPORT = 3.0         # a true-path step longer than this between two L rows is a teleport (QA place, teleport trap):
                        # a break in the path, not motion
@@ -504,17 +511,25 @@ class LiftTrack:
         if not ts:
             return None
         rows = self.rows[obj]
-        i0, i1 = bisect.bisect_left(ts, t - 1500), bisect.bisect_right(ts, t + 100)
-        seg = rows[i0:i1]
-        best = None
-        if len(seg) == 1:
-            best = dist(shown, seg[0][2])
-        for a, b in zip(seg, seg[1:]):
+        t0, t1 = t - 1500, t + 100
+        i0, i1 = bisect.bisect_left(ts, t0), bisect.bisect_right(ts, t1)
+        pts = [(x[0], x[2]) for x in rows[i0:i1]]
+        def cut(i, tc):   # the point at tc on the segment before row i, if that is a piece of the path
+            if not 0 < i < len(rows):
+                return []
+            a, b = rows[i - 1], rows[i]
             if b[0] - a[0] > LIFT_GAP or dist(a[2], b[2]) > TELEPORT:
-                d = min(dist(shown, a[2]), dist(shown, b[2]))
+                return []
+            u = (tc - a[0]) / (b[0] - a[0])
+            return [(tc, tuple(a[2][k] + (b[2][k] - a[2][k]) * u for k in range(3)))]
+        pts = cut(i0, t0) + pts + cut(i1, t1)
+        best = dist(shown, pts[0][1]) if pts else None
+        for a, b in zip(pts, pts[1:]):
+            if b[0] - a[0] > LIFT_GAP or dist(a[1], b[1]) > TELEPORT:
+                d = min(dist(shown, a[1]), dist(shown, b[1]))
             else:
-                d = seg_dist(shown, a[2], b[2])
-            best = d if best is None else min(best, d)
+                d = seg_dist(shown, a[1], b[1])
+            best = min(best, d)
         return best
 
 
@@ -538,8 +553,7 @@ def lift_shift(frames, lift):
     return best
 
 
-def dist(a, b):
-    return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+dist = math.dist   # built in: with the sums in seg_nearest written out, an all-lift run takes a third of the time
 
 
 def truth_at(L, Lt, t):
@@ -555,11 +569,14 @@ def truth_at(L, Lt, t):
 
 def seg_nearest(p, a, b):
     """(distance from p to segment ab, fraction u of the nearest point along ab)."""
-    ab = [b[k] - a[k] for k in range(3)]
-    ap = [p[k] - a[k] for k in range(3)]
-    den = sum(x * x for x in ab)
-    u = 0 if den == 0 else max(0.0, min(1.0, sum(x * y for x, y in zip(ap, ab)) / den))
-    return dist(p, [a[k] + ab[k] * u for k in range(3)]), u
+    ax, ay, az = a
+    dx, dy, dz = b[0] - ax, b[1] - ay, b[2] - az
+    den = dx * dx + dy * dy + dz * dz
+    if den == 0:
+        return dist(p, a), 0
+    u = ((p[0] - ax) * dx + (p[1] - ay) * dy + (p[2] - az) * dz) / den
+    u = 0.0 if u < 0 else 1.0 if u > 1 else u
+    return dist(p, (ax + dx * u, ay + dy * u, az + dz * u)), u
 
 
 def seg_dist(p, a, b):
@@ -960,6 +977,25 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facin
     }
 
 
+def level(L, Lt, a, b):
+    """True if the true height stayed within 0.1 from time a to time b."""
+    zs = [x[3] for x in L[bisect.bisect_left(Lt, a):bisect.bisect_right(Lt, b)]]
+    return bool(zs) and max(zs) - min(zs) <= 0.1
+
+
+def height_at_one_lag(L, Lt, rows):
+    """The median height of the avatar above the truth at the one lag that fits all rows best (sideways distance plus the
+    spread of the height): for an avatar recv_fix steers, whose lag is nearly constant."""
+    best = None
+    for lag in range(0, 1500, 25):
+        ds = [[r['after'][k] - q[k] for k in range(3)] for r in rows for q in [truth_at(L, Lt, r['t'] - lag)]]
+        z = statistics.median(d[2] for d in ds)
+        cost = sum(math.hypot(d[0], d[1]) + abs(d[2] - z) for d in ds)
+        if best is None or cost < best[0]:
+            best = (cost, z)
+    return best[1]
+
+
 def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     L, _, _, S, M = load(sender)
     _, R, H, _, _ = load(receiver)
@@ -992,19 +1028,30 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     def net(inside):
         return net_metrics(S, D, own1, lambda t: t0 <= t <= t1 and inside(t), settle)
     pairs = match_heartbeats([s for s in S if t0 - 5000 <= s[0] <= t1], [h for h in H if t0 <= h[0] <= t1])
-    # constant offset: median of displayed - true, using the best lag per frame (path matching)
-    offs = []
-    for r in rows[:: max(1, len(rows) // 400)]:
-        best = min((truth_at(L, Lt, r['t'] - lag) for lag in range(0, 1500, 25)), key=lambda q: dist(q, r['after']))
-        offs.append([r['after'][k] - best[k] for k in range(3)])
-    off = [statistics.median(o[k] for o in offs) for k in range(3)]
     zs = [h[5] - s[5] for s, h in pairs if not (s[6] | h[6]) & FLAG_RELOBJ]
     zoff = statistics.median(zs) if len(zs) >= 5 else ZOFF
+    # constant offset: median of displayed - true, using the best lag per frame (path matching, at the right height: matched
+    # as it is, an avatar on the floor pairs with the top of a jump)
+    offs = []
+    sample = rows[:: max(1, len(rows) // 400)]
+    for r in sample:
+        p = (r['after'][0], r['after'][1], r['after'][2] - zoff)
+        best = min((truth_at(L, Lt, r['t'] - lag) for lag in range(0, 1500, 25)), key=lambda q: dist(q, p))
+        offs.append([r['after'][k] - best[k] for k in range(3)])
+    off = [statistics.median(o[k] for o in offs) for k in range(3)]
+    # the share of frames at the right height, where the ground is flat: in a jump a sunk avatar pairs with a lower part of the jump
+    flat = [o[2] for o, r in zip(offs, sample) if level(L, Lt, r['t'] - 1500, r['t'])]
+    zs = [z for z in flat if abs(z - zoff) <= OFF_Z_TOL]
+    near_z = len(zs) / len(flat) if len(flat) >= OFF_FLAT_MIN else None
     off_warn = None
-    xy_max = OFF_XY_MAX if 2 * sum(r['fixed'] for r in rows) > len(rows) else OFF_XY_STOCK
-    if math.hypot(off[0], off[1]) > xy_max or abs(off[2] - zoff) > OFF_Z_TOL:
-        off_warn = (f'offset {[round(x, 2) for x in off]} is not the AvatarZOffset [0, 0, {zoff:.2f}]: '
-                    'the avatar may sink, float or sit beside its path, and path_dev hides it')
+    steered = 2 * sum(r['fixed'] for r in rows) > len(rows)
+    if steered or near_z is None:
+        off[2] = height_at_one_lag(L, Lt, sample)
+    elif near_z >= OFF_NEAR_MIN:
+        off[2] = statistics.median(zs)   # its low stretches are deviations from the path, not its offset
+    if math.hypot(off[0], off[1]) > (OFF_XY_MAX if steered else OFF_XY_STOCK) or abs(off[2] - zoff) > OFF_Z_TOL:
+        off_warn = (f'offset {[round(x, 2) for x in off]} is not the AvatarZOffset [0, 0, {zoff:.2f}] ({"no" if near_z is None else f"{100 * near_z:.0f} %"} '
+                    'of the frames on flat ground at that height): the avatar may sink, float or sit beside its path, and path_dev hides it')
 
     lag_med = statistics.median([f['lag_ms'] for f in frame_metrics(L, Lt, rows[::5], off) if f['lag_ms'] is not None] or [0.0])
     facing_lag = fit_facing_lag(facing, rows, lag_med) if facing is not None else None
@@ -1018,7 +1065,7 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     if windows and not wanted:
         out = {'error': f'no marks {sorted(windows)} in the sender telemetry'}
     out.update({
-        'offset': [round(x, 2) for x in off], 'offset_zoff': round(zoff, 2), 'offset_warning': off_warn,
+        'offset': [round(x, 2) for x in off], 'offset_zoff': round(zoff, 2), 'offset_near': rnd(near_z, 2), 'offset_warning': off_warn,
         'lag_ms_median_used': round(lag_med), 'ghost_obj': ghost, 'ghost_by': how,
         'ghost_scores': {str(o): n for o, n in scores.items()} if len(scores) > 1 else None,
         'window': sorted(windows) if windows else None,
@@ -1027,7 +1074,10 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
         out['facing_lag_ms'] = facing_lag
     if outages:
         out['outages'] = outage_metrics(L, Lt, rows, off, outages, t0, t1)
-    out['warnings'] = [w for w in (out.get('warning'), off_warn) if w]
+    odd = sorted(set(out.get('lift_objs') or ()) - set(out.get('lift_objs_sender') or ()))
+    lift_warn = odd and (f'the avatar is relative to lift(s) {odd}, the sender only ever stood on {out["lift_objs_sender"]}: the machines '
+                         'number them differently (or the relobj is wrong), and nothing relative to a lift is measured there')
+    out['warnings'] = [w for w in (out.get('warning'), off_warn, lift_warn) if w]
     labels = sorted({lab for lab, _, _ in spans})
     if labels:
         of = {lab: [(a, b) for l2, a, b in spans if l2 == lab] for lab in labels}
@@ -1048,4 +1098,6 @@ if __name__ == '__main__':
         out['meta'] = json.load(open(args[args.index('--meta') + 1]))
     print(json.dumps(out, indent=1))
     if '--json' in args:
-        json.dump(out, open(args[args.index('--json') + 1], 'w'), indent=1)
+        with open(args[args.index('--json') + 1], 'w') as f:
+            json.dump(out, f, indent=1)
+    sys.exit(1 if 'error' in out else 0)

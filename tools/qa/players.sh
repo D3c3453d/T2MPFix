@@ -7,7 +7,7 @@
 # host log shows the cap set to N+1; every extra lane stays out of the mission (screenshot in shots/players<N>_<lane>).
 # Needs lanes host, client1..client(N-1) and the extras (tools/make_lane.sh, about 1 GB each) and N+extras instances'
 # worth of RAM. Ignores the caller's NETSIM, NET_REORDER, STEER, FM, FM_DIR, DAMAGE (stock with max_players only). FAIL also on a
-# failed setup, launch or check_ran (lanes.py: each lane's ini, DLL hash, active fixes) and on a crash dump.
+# failed setup, launch or check_ran (lanes.py: each lane's ini, DLL hash, active fixes), a quit that isn't normal and on a crash dump.
 # Known gap: an extra lane whose join click was dropped reads as "kept out" (it never asked to join).
 set -uo pipefail
 unset NETSIM NET_REORDER STEER FM FM_DIR DAMAGE
@@ -80,6 +80,11 @@ for lane in extra:
     inside = 'local_player 0' not in st
     print(f'{lane}: {"GOT IN" if inside else "kept out"}')
     ok &= not inside
-print(('PASS' if ok else 'FAIL') + f' players={n} max_players={maxp} extra={",".join(extra) or "-"}')
 sys.exit(0 if ok else 1)
 PY
+ok=$?
+# judged first: each quit is a player who leaves the others' last minute
+q=$(python3 -I lanes.py quit_games "${extra[@]}" "${lanes[@]:1}" host) || { echo "FAIL players=$n: normal quit: $q"; ok=1; }
+what="players=$n max_players=$maxp extra=${extra[*]:--}"
+[ $ok = 0 ] && echo "PASS $what" || echo "FAIL $what"
+exit $ok

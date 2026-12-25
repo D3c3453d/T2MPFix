@@ -59,6 +59,10 @@ class TelemetryTimeout(Exception):
     """A batch's status row never reached the telemetry file: the target can't be judged (it FAILs)."""
 
 
+class NoStatus(TelemetryTimeout):
+    """The game did not even report the batch as run (no qa_status.txt in 60 s): it may have run none of it."""
+
+
 def batch(lane, cmds, tel):
     """Run the QA commands `cmds` (a list) on the lane and return the telemetry lines they produced.
     qa_status.txt appears as soon as the game has run the batch, but T2MPFix flushes T2MPFix_tel.csv only every 120
@@ -68,7 +72,8 @@ def batch(lane, cmds, tel):
     global _batches
     _batches += 1
     tok = f'testmap {os.getpid()} {_batches}'
-    lanes.qa(lane, '; '.join([f'cmd mark {tok}'] + cmds + ['status']))
+    if lanes.qa(lane, '; '.join([f'cmd mark {tok}'] + cmds + ['status'])) is None:
+        raise NoStatus(f'telemetry: {lane} did not report the batch as run')
     deadline = time.time() + SYNC_S
     while True:
         try:
@@ -366,7 +371,12 @@ def _run_one(a, z, k, p, tel, log):
         shot = f'tm_{z["key"]}_{k}'
         lanes.shot(a.lane, shot)
     if post:
-        batch(a.lane, post, tel)
+        try:
+            batch(a.lane, post, tel)
+        except NoStatus:                   # the player may still be crouched
+            raise
+        except TelemetryTimeout as e:      # the target is judged already, and the game has run the batch: its status came
+            why += f'; standing up again: late {e}'
     print(f'{"PASS" if ok else "FAIL"} {z["key"]:3} {p["expect"]:8} {p["label"]}: {why}', flush=True)
     return {'zone': z['key'], 'label': p['label'], 'expect': p['expect'], 'pos': p['pos'], 'ok': ok, 'why': why,
             'shot': shot, 'mark': mark}

@@ -142,6 +142,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [After an outage the avatar runs after its player instead of hopping (2026-12-23, `a847b852…`, refine item 9c)](results/2026-12-23-catch-up-after-an-outage.md)
 - [A nearly vertical jump no longer drops back when a guess ends (2026-12-23, `982db3a1…`, follow-up to item 9c)](results/2026-12-23-jump-on-the-spot.md)
 - [The catch-up no longer stalls at a landing above ~300 fps nor hops in a vertical fall (2026-12-25, `51f8f805…`, refine item 9d)](results/2026-12-25-catch-up-leftovers.md)
+- [The QA tools report no pass or number they didn't earn; the simulated loss is too gentle (2026-12-25, tools only, refine item 2c)](results/2026-12-25-harness-leftovers.md)
 
 ## Stock steering reads uninitialized stack (fixed by `steer_fix`)
 

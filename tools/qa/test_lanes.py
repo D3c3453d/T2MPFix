@@ -352,10 +352,34 @@ class Lanes(unittest.TestCase):
             self.assertFalse(lanes.check_quits(marker, self.results), bad)
             shutil.rmtree(b)
         run('3_fixed_client1', delayed=0, net=False)                              # no netsim: delayed 0 is right
-        run('4_mixed', quit='')                                                   # killed by design, left out
+        self.assertTrue(lanes.check_quits(marker, self.results))
+        m = run('4_mixed', quit='')                                               # the mixed run quits normally too (item 2c)
+        self.assertFalse(lanes.check_quits(marker, self.results))
+        shutil.rmtree(m)
+        run('4_mixed')
         self.assertTrue(lanes.check_quits(marker, self.results))
         os.utime(f'{a}/quit.txt', (t - 5, t - 5)); os.utime(f'{a}/summary.json', (t - 5, t - 5))
         self.assertTrue(lanes.check_quits(marker, self.results))                  # older runs aren't this one's
+
+    def test_check_modes(self):
+        self.assertTrue(lanes.check_modes('stock', 'fixed'))
+        for bad in ((), ('stock', 'stock'), ('fixed', 'stock', 'fixed'), ('fixde',), ('fixed', '')):
+            with self.assertRaises(ValueError, msg=bad):
+                lanes.check_modes(*bad)
+
+    def test_qa_refuses_what_the_dll_would_split_or_lose(self):
+        sent = lambda: open(f'{self.lane}/qa_cmd.txt').read()
+        ok = 'cmd ' + 'x' * 155
+        lanes.qa('host', f'{ok}; #' + 'y' * 158 + '; status', wait=False)             # 159 characters: the DLL reads them whole
+        self.assertEqual(sent().split(chr(10))[0], ok)
+        lanes.qa('host', '; '.join(['wait 1'] * 64 + ['# a comment is not queued']), wait=False)
+        before = sent()
+        for bad in ('cmd ' + 'x' * 156, '#' + 'y' * 159, 'cmd ' + 'x' * 154 + chr(233), '; '.join(['wait 1'] * 65)):
+            with self.assertRaises(ValueError, msg=bad[:20]):
+                lanes.qa('host', bad, wait=False)
+            self.assertEqual(sent(), before)                                          # nothing written
+        c = open(os.path.join(SRC, 'qa.c')).read()                                    # the DLL's own limits
+        self.assertIn(f'static char queue[{lanes.QA_LINES}][{lanes.QA_LINE_MAX + 1}];', c)
 
     def test_parse_netsim_edges(self):
         self.assertEqual(lanes.parse_netsim('1,2,100'), (1, 2, 100, 1))

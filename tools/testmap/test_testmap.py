@@ -186,6 +186,17 @@ class Output(unittest.TestCase):
         with open(path, encoding='utf-8') as f:
             self.assertEqual(f.read(), gen.testmap_md(gen.select(None)), 'docs/TESTMAP.md is stale: run gen.py --doc')
 
+    def test_expect_kinds_say_what_the_judge_checks(self):
+        # item 2c: TESTMAP.md's texts were looser than testmap.py's rules
+        sys.path.insert(0, os.path.join(HERE, '..', 'qa'))
+        import testmap as tm
+        K = spec.EXPECT_KINDS
+        for kind, words in (('stand', ('0.5 of the start z', '0.5 sideways')), ('swim', (f'mode {tm.SWIM_MODE}',)),
+                            ('ride', (f'{tm.RIDE_LAND_MS / 1000:g} s', 'args.retry_min_z')), ('climb', (f'at least {tm.PUSH_PEAK:g}', '0.5')),
+                            ('gate', (f'within {tm.NEAR:g}',)), ('lava', ('dies', 'alive')), ('look', ('stand',)), ('exit', ('within 1 ',))):
+            for w in words:
+                self.assertIn(w, K[kind], kind)
+
     def test_dml(self):
         o = spec.Obj('a', '"Marker"', (1, 2.5, 3), heading=90, props=[('Scripts', {'Script 0': '"VictoryCheck"'}),
                                                                        ('AI_Patrol', True)])
@@ -519,8 +530,12 @@ class Judge(unittest.TestCase):
         tm.lanes, tm.SYNC_S = Stub, 0.3
         try:
             self.addCleanup(shutil.rmtree, Stub.TEST, True)
-            with self.assertRaises(tm.TelemetryTimeout):
+            with self.assertRaises(tm.NoStatus):                       # qa() returned None: no status in 60 s
                 tm.batch('host', ['place 1 2 3'], tel)
+            Stub.qa = staticmethod(lambda lane, cmds: 'sim 5')
+            with self.assertRaises(tm.TelemetryTimeout) as late:
+                tm.batch('host', ['place 1 2 3'], tel)
+            self.assertNotIsInstance(late.exception, tm.NoStatus)
             orig = tm._run_one
             def boom(*a):
                 raise tm.TelemetryTimeout('telemetry: never arrived')
@@ -602,6 +617,18 @@ class Judge(unittest.TestCase):
             tm.batch = timeout
             r = tm.run_one(A, {'key': 'W'}, 3, stand, 'tel', os.path.join(d, 'host', 'T2MPFix.log'))
             self.assertEqual((r['ok'], r['mark']), (False, 'tm_W_3'))
+            # item 2c: the batch that stands the player up again comes after the judgement, so its late telemetry can't fail it
+            for z, ok in ((9, True), (5, False)):
+                p = dict(crouch, pos=(0, 9, z))
+                tm.batch = lambda lane, cmds, tel: (timeout if cmds[0] == 'cmd bind crouch' and len(cmds) == 2 else fake_batch)(lane, cmds, tel)
+                r = tm.run_one(A, {'key': 'C'}, 1, p, 'tel', os.path.join(d, 'host', 'T2MPFix.log'))
+                self.assertEqual((r['ok'], 'late' in r['why']), (ok, True), r)
+
+            def hung(lane, cmds, tel):       # the game never ran it: the player may still be crouched
+                raise tm.NoStatus('the game did not run it')
+            tm.batch = lambda lane, cmds, tel: (hung if cmds[0] == 'cmd bind crouch' and len(cmds) == 2 else fake_batch)(lane, cmds, tel)
+            r = tm.run_one(A, {'key': 'C'}, 1, dict(crouch, pos=(0, 9, 9)), 'tel', os.path.join(d, 'host', 'T2MPFix.log'))
+            self.assertFalse(r['ok'], r)
         finally:
             tm.lanes, tm.batch = old
 

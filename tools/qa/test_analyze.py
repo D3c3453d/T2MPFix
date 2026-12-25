@@ -916,5 +916,75 @@ g5 = guess_run(path, [short], beats=False)
 check(g5['extrap_gap_max'] is None and g5['extrap_short_gap'] is None, f"no heartbeats: unknown, not 0: {g5.get('extrap_gap_max')}")
 g6 = guess_run(path, [short, long_], marks=("M,2300.000,0,mark late",))
 check(g6['windows']['late']['extrap_short_gap'] == 0 and g6['windows']['late']['extrap_gap_max'] == 7, "guesses per window")
+# aa. (refine item 2c) the fitted offset of a player who mostly jumps on the spot: matching the shown height against the true
+#     one without the AvatarZOffset paired the avatar on the floor with the top of a jump (stored jumper runs: z 0.06, not 1.41)
+def hopper(t):   # 1.35 up and down in 1 s, on the floor for 0.2 s
+    u = (t % 1200) / 1000.0
+    return (0.02 * t / 1000, 0.0, 5.0 + max(0.0, 5.4 * u * (1 - u)))
+hop = analyze(sender(hopper), receiver(lambda t: lift(hopper(max(0, t - 150)))))
+check(near(hop['offset'][2], ZOFF, 0.03) and hop['offset_warning'] is None and hop['path_dev_max'] < 0.05,
+      f"jumping on the spot: {hop['offset']} {hop['offset_warning']} {hop['path_dev_max']}")
+sunk_hop = analyze(sender(hopper), receiver(lambda t: lift(hopper(max(0, t - 150)), ZOFF - 1.0)))
+check(sunk_hop['offset_warning'] is not None, f"a sunk jumper: {sunk_hop['offset']}")
+# ab. (refine item 2c) a stock-steered avatar sits low for a while after a jump (Observed: ~12 s each, about half the run), so its median
+#     height says which half was longer: judged by the share of frames at the right height instead; one recv_fix steers: by the median
+def half_low(share, fixed, dz=-2.5):
+    low = lambda t: 2000 + 6000 * (1 - share) <= t
+    rows = R_rows(lambda t: lift(path(max(0, t - 150)), ZOFF + (dz if low(t) else 0)))
+    return analyze(s, write([r if fixed else r.replace(',1,0,100', ',0,0,100') for r in rows]))
+for share, fixed, warned in ((0.6, False, False), (0.7, False, False), (0.8, False, True), (1.0, False, True), (0.6, True, True),
+                             (0.4, True, False)):
+    h = half_low(share, fixed)
+    check((h['offset_warning'] is not None) == warned and near(h.get('offset_near'), 1 - share, 0.03),
+          f"low for {share} of the run, recv_fix {fixed}: {h['offset']} {h.get('offset_near')} {h['offset_warning']}")
+h = half_low(0.6, False)
+check(near(h['offset'][2], ZOFF, 0.03) and near(h['path_dev_max'], 2.5, 0.1),
+      f"the low stretch is a deviation, not the offset: {h['offset']} {h['path_dev_max']}")
+# a stock-steered avatar that is sunk all the time, of a player who jumps all the time (in the air it pairs with a lower part of the jump)
+def stock_steered(show, extra=()):
+    return write([r.replace(',1,0,100', ',0,0,100') for r in R_rows(show)] + list(extra))
+for sink in (0.5, 1.0, 1.35, 2.5):
+    o = analyze(sender(hopper), stock_steered(lambda t: lift(hopper(max(0, t - 150)), ZOFF - sink)))
+    check(o['offset_warning'] is not None, f"stock-steered, sunk by {sink}, jumping: {o['offset']} {o['offset_near']}")
+o = analyze(sender(hopper), stock_steered(lambda t: lift(hopper(max(0, t - 150)))))
+check(o['offset_warning'] is None, f"the same at the right height: {o['offset']} {o['offset_near']}")
+def walk_hop(t):   # the same jumps for the first 4 s, then a walk on flat ground
+    return hopper(t) if t < 3600 else (0.072 + 0.01 * (t - 3600), 0.0, 5.0)
+o = analyze(sender(walk_hop), stock_steered(lambda t: lift(walk_hop(max(0, t - 150)), ZOFF - (0.8 if t < 7000 else 0))))
+check(near(o['offset_near'], 0.36, 0.08), f"the share is taken where the ground is flat: {o['offset_near']}")
+# the height at the one lag that fits: no sideways motion (only the height's spread tells the lag), and a ramp (only the sideways distance)
+def on_the_spot(t): return (0.0, 0.0, hopper(t)[2])
+def saw(t): return (0.0, 0.0, 5.0 + 1.35 * (t % 1200) / 1200)   # up slowly, down at once: at a wrong lag the median height is off
+def ramp(t): return (0.01 * t, 0.0, 5.0 + 0.005 * t)
+for walk_, delay, dz in ((on_the_spot, 400, -1.0), (on_the_spot, 400, 0.0), (saw, 400, 0.0), (ramp, 400, 0.0), (ramp, 900, 0.0), (ramp, 900, -0.5)):
+    o = analyze(sender(walk_), receiver(lambda t: lift(walk_(max(0, t - delay)), ZOFF + dz)))
+    check(near(o['offset'][2], ZOFF + dz, 0.06) and (o['offset_warning'] is not None) == (dz != 0),
+          f"{walk_.__name__}, {delay} ms late, {dz}: {o['offset']} {o['offset_warning']}")
+# an AvatarZOffset of its own, measured from the heartbeats (2.4), for a jumper
+z24 = analyze(sender(hopper, [hb('S', 1000 + 500 * i, 1, i, hopper(1000 + 500 * i)) for i in range(12)]),
+              stock_steered(lambda t: lift(hopper(max(0, t - 150)), 2.4), [hb('H', 1050 + 500 * i, 2, i, lift(hopper(1000 + 500 * i), 2.4)) for i in range(12)]))
+check(z24['offset_zoff'] == 2.4 and near(z24['offset'][2], 2.4, 0.03) and z24['offset_warning'] is None and z24['path_dev_max'] < 0.05,
+      f"zoff 2.4: {z24['offset_zoff']} {z24['offset']} {z24['path_dev_max']}")
+# ac. (refine item 2c) LiftTrack.path_dev: the pieces of the segments that cross the window's edges count, clipped to the window
+ed = LiftTrack({77: [(0.0, (0, 0, 0), (0, 0, 0)), (100.0, (0, 0, 0), (1, 0, 0)), (1700.0, (0, 0, 0), (9, 0, 0)), (1800.0, (0, 0, 0), (10, 0, 0))]})
+check(near(ed.path_dev(77, 1550, (0.7, 0, 0)), 0, 1e-9) and near(ed.path_dev(77, 1550, (0, 0, 0)), 0.5, 1e-9)
+      and near(ed.path_dev(77, 1650, (9.3, 0, 0)), 0, 1e-9) and near(ed.path_dev(77, 1650, (10, 0, 0)), 0.5, 1e-9)
+      and near(ed.path_dev(77, 1610, (1, 0, 0)), 8, 1e-9) and ed.path_dev(77, 3400, (0, 0, 0)) is None,
+      "LiftTrack.path_dev at the window's edges")
+for why, second in (('a gap', (300.0, (0, 0, 0), (1, 0, 0))), ('a teleport', (100.0, (0, 0, 0), (9, 0, 0)))):   # no path between the two rows
+    br = LiftTrack({77: [(0.0, (0, 0, 0), (0, 0, 0)), second]})
+    check(near(br.path_dev(77, 1550, (0.5, 0, 0)), second[2][0] - 0.5, 1e-9), f"the window's edge in {why}")
+# ad. (refine item 2c) a lift id the sender never stood on: the two machines number the lift differently, and every *_rel metric is empty
+ids = analyze(ls, write([r.replace(',77,', ',78,') for r in R_lift()]))
+same = analyze(ls, write(R_lift()))
+check(any('lift' in w and '78' in w and '77' in w for w in ids['warnings']) and not any('lift' in w for w in same['warnings']),
+      f"lift ids that differ: {ids['warnings']}, the same: {same['warnings']}")
+# ae. (refine item 2c) no result is a failure of the command, with the reason in the JSON
+import json, subprocess
+for tel, code in ((write(['M,1.000,0,nothing']), 1), (receiver(lambda t: lift(path(t))), 0)):
+    js = tel + '.json'
+    r = subprocess.run([sys.executable, '-I', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'analyze.py'), s, tel, '--json', js], capture_output=True)
+    with open(js) as f:
+        check(r.returncode == code and ('error' in json.load(f)) == bool(code), f"exit {r.returncode}, want {code}")
 print('ALL OK' if not fails else f'{fails} FAILED')
 sys.exit(1 if fails else 0)

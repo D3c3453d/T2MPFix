@@ -6,7 +6,8 @@
 # PASS with 1: T2MPFix.log shows local-only damage applied (and the screenshot shows the player dying).
 # PASS with 0: the fix is logged off, no damage is applied (stock: lava does nothing in multiplayer).
 # Temporarily sets starting_mission 15 in the host lane's USER.CFG and restores it afterwards.
-# Ignores the caller's NETSIM, NET_REORDER, STEER, FM, FM_DIR, MAXP. FAIL also on a failed setup, launch or check_ran and a crash dump.
+# Ignores the caller's NETSIM, NET_REORDER, STEER, FM, FM_DIR, MAXP. FAIL also on a failed setup, launch or check_ran, a quit that isn't
+# normal (lanes.py quit_games) and a crash dump.
 # Known gap (item 13): with 0 it can't FAIL on wrong lava behaviour (it counts a line only damage_fix=1 writes), and with
 # 1 it doesn't check the death; testmap.py's lava judge does both.
 set -uo pipefail
@@ -45,6 +46,7 @@ python3 -I lanes.py qa host "place 80 29 -4; wait 5000; status" >/dev/null   # i
 python3 -I lanes.py shot host "lava_damage_fix$dmg"
 [ ! -f "$H/crash.dmp" ] || { echo "FAIL lava damage_fix=$dmg: crash.dmp"; exit 1; }
 in_lava || { echo "FAIL lava damage_fix=$dmg: the player is not in the lava (test setup, not the fix)"; exit 1; }
+q=$(python3 -I lanes.py quit_games host) || { echo "FAIL lava damage_fix=$dmg: normal quit: $q"; exit 1; }
 grep -E "damage_fix|active:" "$H/T2MPFix.log" | cut -c14-
 n=$(grep -c "local-only damage to obj" "$H/T2MPFix.log")
 if [ "$dmg" = 1 ]; then ok=$([ "$n" -gt 0 ] && echo 1 || echo 0); else ok=$([ "$n" -eq 0 ] && grep -q "damage_fix: off" "$H/T2MPFix.log" && echo 1 || echo 0); fi

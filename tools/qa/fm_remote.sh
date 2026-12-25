@@ -14,7 +14,8 @@
 # Results: tools/qa/results/<stamp>_fm_<mode>/ with {host,client1}_tel.csv, the logs, meta.json, testmap.json (the
 # local judges, each target's mark), testmap.txt, summary.json (analyze.py: host's true path vs client1's avatar,
 # a window per target) and, for all measured modes, results/<stamp>_fm_table.md (fm_table.py).
-# Exit 1 if NETSIM or NET_REORDER is malformed, a setup, launch, check_ran or the quit fails, a session does not start, testmap.py,
+# Exit 1 if NETSIM or NET_REORDER is malformed, a setup, launch or check_ran fails (that ends the mode: no second try, no
+# summary.json), the quit fails, a session does not start, testmap.py,
 # analyze.py or fm_table.py give no result, a crash
 # dump appears (also one kept by a retry's setup) or the restore fails. Local target FAILs are reported in
 # testmap.txt and the table but are not fatal (the avatar is measured anyway). Both lanes are restored at the end
@@ -34,14 +35,7 @@ net=${NETSIM:-}
 python3 -I lanes.py parse_netsim "$net" "${NET_REORDER:-}" >/dev/null || exit 1
 [ "${NET_REORDER:-0}" = 1 ] && reorder=1 || reorder=
 tag=${net//[,:]/-}; tag=${tag//[\/@]/_}     # as run_ab.sh
-python3 -I - "$@" <<'EOF' || exit 1
-import sys; sys.path.insert(0, '.')
-import lanes
-bad = [m for m in sys.argv[1:] if m not in lanes.MODES]
-dup = sorted({m for m in sys.argv[1:] if sys.argv[1:].count(m) > 1})
-if bad or dup:
-    sys.exit(f'FAIL unknown mode(s) {bad} (known: {sorted(lanes.MODES)}); repeated: {dup}')
-EOF
+python3 -I lanes.py check_modes "$@" || exit 1
 [ -z "${TESTMAP_MUTANT:-}" ] || { echo "FAIL TESTMAP_MUTANT=$TESTMAP_MUTANT is set"; exit 1; }
 [ -f "$fm/miss1.mis" ] && [ -f "$zones" ] || { echo "FAIL no built FM in $fm (run tools/testmap/build.sh)"; exit 1; }
 (cd "$fm" && sha256sum --quiet -c SHA256SUMS) || { echo "FAIL the FM does not match its SHA256SUMS"; exit 1; }
@@ -85,21 +79,23 @@ dirs=()
 for mode in "$@"; do
   out=results/${stamp}_fm_${mode}${tag:+_net$tag}${reorder:+_reorder}
   mkdir -p "$out" || { echo "FAIL $mode: mkdir (a NETSIM too long for a folder name?)"; exit 1; }
-  started=0
+  started=0      # 1 in game, 0 the session didn't start, -1 no session (its FAIL line is printed)
   for try in 1 2; do    # injected menu clicks are occasionally dropped; relaunch once
     [ $try = 1 ] || echo "$mode: retry (the session did not start on try 1)"
-    python3 -I lanes.py kill || { echo "FAIL $mode: lanes.py kill"; fail=1; break; }
-    setup_mode "$mode" || { fail=1; break; }
+    python3 -I lanes.py kill || { echo "FAIL $mode: lanes.py kill"; fail=1; started=-1; break; }
+    setup_mode "$mode" || { fail=1; started=-1; break; }
     python3 -I lanes.py meta host client1 "$out/meta.json"
-    python3 -I lanes.py launch host client1 >/dev/null || { echo "FAIL $mode: lanes.py launch"; fail=1; }
+    launched=$(python3 -I lanes.py launch host client1) ||
+      { echo "FAIL $mode: lanes.py launch: $(tr '\n' ' ' <<< "$launched")"; fail=1; started=-1; break; }
     run_env python3 -I lanes.py check_ran "$mode" host:idle client1:idle > "$out/ran.txt" ||
-      { echo "FAIL $mode: a lane did not run what was asked: $(grep FAIL "$out/ran.txt" | tr '\n' ' ')"; fail=1; }
+      { echo "FAIL $mode: a lane did not run what was asked: $(grep FAIL "$out/ran.txt" | tr '\n' ' ')"; fail=1; started=-1; break; }
     python3 -I lanes.py start_session host client1 >/dev/null
     if python3 -I lanes.py wait_ingame host client1 90; then started=1; break; fi
     python3 -I lanes.py shot host "${stamp}_fm_${mode}_nostart${try}_host" >/dev/null
     python3 -I lanes.py shot client1 "${stamp}_fm_${mode}_nostart${try}_client1" >/dev/null
   done
-  if [ $started = 0 ]; then echo "FAIL $mode: session did not start"; fail=1; continue; fi
+  [ $started = 0 ] && { echo "FAIL $mode: session did not start"; fail=1; }
+  if [ $started != 1 ]; then python3 -I lanes.py kill; continue; fi    # end a game that did start
   sleep 3   # both players settle at the spawn before the first place
   python3 -I testmap.py "$zones" --lane host --zones "$sel" --marks | tee "$out/testmap.txt"
   tm=$(tail -1 "$out/testmap.txt" | sed -n 's/.*targets pass; //p')

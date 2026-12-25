@@ -83,20 +83,23 @@ class Place:
 
 
 EXPECT_KINDS = {
-    'stand': 'stays standing: z within 0.5 of the start z for the whole wait',
+    'stand': 'stays standing: from 0.5 s on z within 0.5 of the start z and within 0.5 sideways',
     'fall': 'falls and lands: final z = args.land_z (within 0.5)',
-    'swim': 'ends in the water: final z below args.surface_z',
-    'ride': 'moves with a moving platform: position changes by at least args.min_move while on it (the place is '
-            'repeated until the player is still above args.retry_min_z after 1.2 s: the platform position is unknown)',
+    'swim': 'ends in the water, swimming: final z below args.surface_z and the last heartbeat has mode 2',
+    'ride': 'moves with a moving platform: position changes by at least args.min_move while on it, from 1.2 s after the place until '
+            'the player first drops below args.retry_min_z (the place is repeated until they are above it after 1.2 s: the '
+            'platform position is unknown)',
     'teleport': 'passes within 2 of args.dest after walking onto the pad (placing a player inside a trigger does not '
                 'fire it)',
     'climb': 'climbs: final z (args.peak: highest z) at least args.rise above the start (stairs, ladder, rope, mantle); '
-             'args.rise 0 = must NOT rise',
-    'gate': 'walks along args.axis (0 x, 1 y) and crosses args.at (args.cross true) or stays short of it (false)',
-    'lava': 'stands in lava: damage with damage_fix=1 (T2MPFix.log), none with 0',
-    'look': 'a screenshot for the owner (lighting, AI, items)',
-    'exit': 'completes the goal: the debrief shows (sim time stops); after Continue mission 2 runs at '
-            'args.next_start',
+             'args.rise 0 = must NOT climb (final z less than 0.5 up), but must jump (highest z at least 1 up)',
+    'gate': 'walks along args.axis (0 x, 1 y) and crosses args.at (args.cross true) or stays short of it, but comes '
+            'within 3 of it (false)',
+    'lava': 'stays in the lava: with damage_fix=1 T2MPFix.log shows the damage and the player dies, with 0 no damage and the player is '
+            'alive at the end',
+    'look': 'a screenshot for the owner (lighting, AI, items); judged as stand',
+    'exit': 'completes the goal: the debrief shows (sim time stops); after Continue mission 2 runs, the '
+            'player within 1 of args.next_start',
     'end': 'completes the last mission\'s goal: the debrief shows; after Continue no mission runs (the main menu)',
 }
 

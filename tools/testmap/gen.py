@@ -112,7 +112,7 @@ def build_cmd(n, brushes):
     for i, b in enumerate(brushes, 1):
         if b.room:
             out += [f'brush_select {i}', 'brush_to_room 0']
-    # objects before portalize (tried for the moving-terrain assert; it asserts either way, see the handoff)
+    # objects before portalize (tried against the assert "Moving terrain ... didn't generate any cells": its cause was a lift without its TPath links)
     out += [f'dbmod_load tm{n}_obj.dml', f'dbmod_load tm{n}_link.dml', 'portalize', 'optimize',
             'set_lighting_mode 2', 'ambient %d %d %d' % spec.AMBIENT, 'relight_level 0', 'rooms_compile',
             'ai_build_path_database', f'wr_dump tm{n}_wr', f'save_mission tm{n}.mis', 'quit_game']
