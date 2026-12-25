@@ -25,7 +25,7 @@ COMMON = [
                            'displaced avatar the fitted offset hides from path_dev)'),
     ('avatar_missing_ms', '<', 500, 'healthy 0; vanished after 6 s or appearing at 64 s: ~60000'),
     ('r_gap_max_ms', '<', 200, 'healthy 27-44 (receiver frames at 100 fps); edges count'),
-    ('path_len_ratio', 'range', (0.8, 1.4), 'healthy fixed 1.000-1.054, stock-like 1.110-1.208 (overshoot); shaking 2.5 '
+    ('path_len_ratio', 'range', (0.8, 1.4), 'healthy fixed 0.996-1.054, stock-like 1.110-1.254 (overshoot); shaking 2.5 '
                                             'units per frame: > 10'),
     ('rest_stops', '>=', 3, 'the walker stops 7 times in 70 s: fewer and the rest metrics measure nothing'),
     ('rest_err_max', '<', 2.0, 'healthy fixed <= 0.049, stock-like 0.33-1.15; sunk 3 or 1000 off: >= 3'),
@@ -48,7 +48,7 @@ FIXED = [
     ('path_dev_max', '<', 0.5, 'healthy 0.049-0.195'),
     ('frames_off_path_gt1', '==', 0, 'healthy 0'),
     ('jumps_gt3', '==', 0, 'healthy 0 (every stock-like run has 1, at its start)'),
-    ('freeze_max_ms', '<', 300, 'healthy 0 / 12-78 (localhost / 60); freezing 1.35 s: 1350'),
+    ('freeze_max_ms', '<', 300, 'healthy 0 / 0-78 (localhost / 60); freezing 1.35 s: 1350'),
     ('rest_stops_off', '==', 0, 'healthy 0 (stock-like 5-7 of 7)'),
     ('rest_err_max', '<', 0.2, 'healthy 0.046-0.049; two lost "stopped" heartbeats leave 0.24 (item 7)'),
     ('path_len_ratio', 'range', (0.9, 1.15), 'healthy 0.996-1.054; stock-like 1.110-1.254'),
@@ -112,12 +112,12 @@ BARS = {
                                    '0.63, 1.31, 1.42 at 20 % loss'),
         ('path_dev_p95', '<', 0.05, 'healthy 0.008-0.012: off the path only in such a gap; stock-like ~6'),
         ('frames_off_path_gt1', '==', 0, 'healthy 0, also at 20 % loss; a jump crossed straight in a gap of 690 ms: 8, 10'),
-        ('freeze_max_ms', '<', 500, 'healthy 21-90 (before item 5b 126-146); two round trips: a gap of ~730 ms less ~200 '
+        ('freeze_max_ms', '<', 500, 'healthy 21-90, once 355 (before item 5b 126-146); two round trips: a gap of ~730 ms less ~200 '
                                     'buffered and 100 extrapolated: ~430; freezing 1.35 s: 1350'),
         # the loss stutter (refine item 5b; before it, DLLs to d218d033: frozen 12.2-14.9 %, 43-70 extrapolated, speed
         # error 5.88-6.08). "Offline": item 5b's interp.c on the heartbeats two older runs received
         ('frozen_moving_pct', '<', 3, 'healthy 0.20-0.70 %, offline <= 0.6; one gap of two round trips: 1 %'),
-        ('moving_held', '<=', 60, 'healthy 0-9, offline <= 17; one gap of two round trips: ~43 frames'),
+        ('moving_held', '<=', 60, 'healthy 0-9, once 33, offline <= 17; one gap of two round trips: ~43 frames'),
         # guesses are judged per heartbeat gap, not in total: how many long gaps a run has is the network's doing (total
         # 9-25 in seven healthy runs, 45 in the eighth: that failed the old bar, <= 40, with interp.c unchanged)
         ('extrap_gap_max', '<=', 11, 'healthy 2-10 (20 % loss: 9-10): 100 ms of guessing (max_extrap_ms) at the lanes\' 100 fps, one '
@@ -125,10 +125,10 @@ BARS = {
         ('extrap_short_gap', '<=', 2, 'healthy 0-1 (20 % loss: 0); the loss stutter, a buffer that runs dry (before item 5b): 3-10'),
         ('speed_err_p95', '<', 5.5, 'healthy 4.49-4.85: the jitter of the receive times'),
         ('lag_ms_p95', '<', 700, 'healthy 419-437'),
-        ('hb_gap_moving_max_ms', '<', 800, 'healthy 243-416; two round trips: ~730'),
+        ('hb_gap_moving_max_ms', '<', 800, 'healthy 227-416, once 661; two round trips: ~730'),
         ('heartbeats_per_s', '>=', 8, 'healthy 11.5-11.7 (16.6 sent, 10 % lost, the rest of the gap: two in one frame)'),
         ('facing_err_max', '<', 15, 'healthy 4.9-9.3 deg'),
-        ('mode_lag_ms_max', '<', 1000, 'healthy 235-551; two round trips: 150 + 75 + 2 x 300 + ~40 ms = 865')]),
+        ('mode_lag_ms_max', '<', 1000, 'healthy 235-551, once 797; two round trips: 150 + 75 + 2 x 300 + ~40 ms = 865')]),
     'send_only': merged(COMMON, LOCAL_MODE, SEND_FIX, [
         ('heartbeats_per_s', '>=', 10, 'send_fix on the sender: healthy 16.6'),
         ('fixed_frames', '==', 0, 'stock steering on the receiver')]),

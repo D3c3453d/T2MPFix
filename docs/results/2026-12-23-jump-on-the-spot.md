@@ -33,12 +33,12 @@ It is rare: at 150±75/20 % 86 frames differ in 80 runs of 3 minutes.
 
 - `regress.sh`: **ALL PASS** (`20261223_221144…` to `_222658`). Fixed path_dev max 0.057 localhost, 0.066 at 60±30/2 %, 0.064 at 150±75/10 %; lag p95 113 / 241 / 432 ms; largest step 0.37 / 0.62 / 0.55. No crash dump, every quit normal, 0
   placement fallbacks.
-- 112 stored runs of the walker and the stopper (2026-12-15 to 23) replayed with both builds: 3 differ at all, in 3–8 frames. In one the defect had happened in game: `20261223_144533…` (`a847b852`, burst, seed 1), a fall along a wall with 0.09 units
-  of level way across the gap; the avatar went down 1.03 in one frame. The same heartbeats with `982db3a1`: that run's largest step is 0.53.
+- 112 stored runs of the walker and the stopper (2026-12-15 to 23) replayed with both builds: 3 differ at all, in 3–8 frames. In one the defect had happened in game: `20261223_144533…` (`a847b852`, burst, seed 1), the falling half of a jump against a wall with 0.09 units
+  of level way across the gap; the avatar went down 1.04 in one frame. The same heartbeats with `982db3a1`: that run's largest step is 0.53.
 
 ## Tests and review
 `test_jump_that_drifts` fails on the old code (back down by 0.72 in one frame) and `test_guess_or_level` kills the mutants the first one missed. An independent review (60,000 paired random runs) found no blocking bug. Slightly larger
 steps in 1 of 2500 runs of repeated jumps (+0.16) and in 28 of 2500 jumps that turn hard in the air (at most +0.23); a second simulation found up to +0.9 at 30 fps (rare), none more than 0.1 worse than before item 9c; no longer freeze, no permanent lag, the avatar never ahead of its delay.
 
 ## Limits
-The stall above ~300 fps and the hop in an exactly vertical fall (`2026-12-23-catch-up-after-an-outage.md`, Limits) are not touched.
+The stall above ~300 fps and the hop in a vertical fall (`2026-12-23-catch-up-after-an-outage.md`, Limits) are not touched.
