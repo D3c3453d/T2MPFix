@@ -5,6 +5,9 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 exe=$1
+docker info >/dev/null 2>&1 || {
+  echo "decompile.sh: needs Docker (for its Java 25), and it isn't running (on Windows: Docker Desktop is closed)." >&2
+  echo "Start it and run this again." >&2; exit 2; }
 mkdir -p "$root/re/t2mp129" "$root/re/proj"
 cp "$exe" "$root/re/Thief2MP_129.exe"
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp \

@@ -168,7 +168,8 @@ Each fix on its own, with every other fix off:
 
 ## Build
 
-Needs Docker (the compiler runs in a container; nothing is installed on the host).
+Needs Docker (the compiler runs in a container; nothing is installed on the host), or on Linux and
+WSL bubblewrap: `BUILD_CONTAINER=bwrap tools/build.sh` (see `tools/bwrap_run.sh`).
 
 ```sh
 tools/fetch_tools.sh        # pinned llvm-mingw 20261006 into tools_build/, SHA-256 checked
