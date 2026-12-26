@@ -639,7 +639,9 @@ def wait_ingame(*args):
 
 def unfocus():
     """Injected input only works while the game window is NOT the foreground window."""
-    ps('unfocus.ps1')
+    out = ps('unfocus.ps1')
+    if 'FAIL' in out:
+        print(out.strip())
 
 
 def park_cursor():

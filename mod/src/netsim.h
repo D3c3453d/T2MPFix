@@ -11,6 +11,8 @@
  *    sender's other ghosts too). "reorder" switches that off: a stress mode that the game's
  *    transport does not show (as far as its documentation says), labelled in the log.
  * Each machine impairs what it receives, so each direction gets the configured one-way delay.
+ * TOO GENTLE, as measured on real packets (docs/results/2026-12-27-real-transport-under-loss.md): DirectPlay holds everything behind any
+ * lost packet for ~200 ms + 6 x the one-way delay, and has only 2 to 5 packets on their way at a time. Refine item 9eb.
  *
  * On top of that, outages of the whole receiving link (every sender's messages; refine item 9b), timed from the first
  * message, so that stock and fixed runs with one seed meet the same ones:

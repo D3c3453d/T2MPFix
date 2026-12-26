@@ -160,8 +160,10 @@ Each fix on its own, with every other fix off:
   avatar drifted off a vertical lift (up to ~10 units) and trailed a platform by ~1 unit meanwhile.
 - Ladders, rope arrows and swimming: remote avatars measured on the test FM with all fixes (one run, DLL `818c8ea1…`
   of 2026-12-09), at most 0.16 off the path (ladder 0.05, rope 0.09).
+- On a connection that loses packets, each lost packet still stops the other players for about half a second (60 ms one way) to a
+  second (150 ms): the game's network library waits that long before it goes on (measured on one PC, 2026-12-27; stock too).
 - Not tested yet: mantling, saves/loads, mission changes with clients connected, a session over the Internet
-  (network impairment was simulated in the DLL).
+  (loss and delay were simulated, in the DLL or by a relay on one PC).
 - AI and other networked objects still use the stock ghost code.
 - NewDark's own MP limits stay: some missions have completion objectives only the host can do (its release notes).
 - Alt-tabbing still pauses that player's game, which stalls things like saving for everyone (stock behaviour).

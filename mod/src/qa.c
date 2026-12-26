@@ -5,6 +5,7 @@
  *   cmd <text>     run an engine command (e.g. "+walk", "quit_game")
  *   wait <ms>      pause the queue
  *   place x y z    put the local player there, keeping its facing (no "does it fit" check)
+ *   port n         host or join on UDP port n instead of 5198 (before the lobby; tools/qa/relay.py: the relay sits on 5198's place)
  *   restore        un-minimize the game window without activating it
  *   status         write qa_status.txt
  * Mouse input is injected at the engine's mouse event queue (FUN_00689480, the Looking Glass
@@ -20,6 +21,8 @@
 
 #define A_MOUSE_EVENT   0x689480   /* void (u32 xy, u32 type|time<<8, u32 time>>24|buttons<<8, u32) */
 #define A_MOUSE_TIMEFN  0x86be28   /* u32 (*)(void): the mouse library's millisecond clock */
+#define A_NET           0xac57b8   /* the DirectPlay object (set in its constructor, 0x683460) */
+#define NET_PORT        0x78       /* u16, 5198: the port hosted on, and the one joined (0x684440, L"port") */
 #define ME_MOTION 1
 #define ME_LDOWN  2
 #define ME_LUP    4
@@ -90,6 +93,11 @@ static void run(const char *c)
         } else {
             logf_("qa: place: no local player");
         }
+    } else if (sscanf(c, "port %d", &x) == 1) {
+        uint8_t *net = *(uint8_t **)VA(A_NET);
+        if (!net || x <= 0 || x > 65535) { logf_("qa: port: no net object, or not a port"); return; }
+        logf_("qa: port %u -> %d", FLD(net, NET_PORT, uint16_t), x);
+        FLD(net, NET_PORT, uint16_t) = (uint16_t)x;
     } else if (strncmp(c, "cmd ", 4) == 0) {
         run_verb(c + 4);
     } else if (strcmp(c, "restore") == 0) {

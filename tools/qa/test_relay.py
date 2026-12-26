@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""relay.py's reading of a run, on packets and telemetry made up here (no game, no relay)."""
+import os, sys, tempfile, unittest
+os.environ.setdefault('T2_TEST_DIR', '/nonexistent')
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import relay
+
+
+def data(seq, ack, reliable=False, retry=False, got=0, dropped=0):
+    ctl = (1 if retry else 0) | (0x10 if got else 0) | (0x40 if dropped else 0)
+    b = bytes([0x3d | (2 if reliable else 0), ctl, seq & 255, ack & 255])
+    return (b + (got.to_bytes(4, 'little') if got else b'') + (dropped.to_bytes(4, 'little') if dropped else b'') + b'\x4c\x02\xeb\x03' * 6).hex()
+
+
+def sack(nseq, ack, got=0, dropped=0):
+    b = bytes([0x80, 6, 1 | (2 if got else 0) | (8 if dropped else 0), 0, nseq & 255, ack & 255, 0, 0, 1, 2, 3, 4])
+    return (b + (got.to_bytes(4, 'little') if got else b'') + (dropped.to_bytes(4, 'little') if dropped else b'')).hex()
+
+
+def up(t, h, fate='pass', d=60):
+    return (t, 'U', fate, t + d if fate == 'pass' else -1, len(h) // 2, h)
+
+
+def down(t, h, d=60):
+    return (t, 'D', 'pass', t + d, len(h) // 2, h)
+
+
+class Packets(unittest.TestCase):
+    def test_real_packets(self):      # from a run: the lost packet's neighbours
+        p = relay.parse_packet('3d0083a24c02eb037101a5349942f7ca')
+        self.assertEqual((p['data'], p['reliable'], p['seq'], p['ack']), (True, False, 0x83, 0xa2))
+        p = relay.parse_packet('80060300a38300000000000001000000')          # 131 is missing, 132 came
+        self.assertEqual((p['data'], p['ack'], p['got'], p['dropped']), (False, 131, [132], []))
+        p = relay.parse_packet('8006090085a600000000000002000000')          # next seq 133: 131 won't come
+        self.assertEqual((p['ack'], p['got'], p['dropped']), (166, [], [131]))
+
+    def test_masks_in_a_data_packet(self):
+        p = relay.parse_packet(data(10, 20, True, True, got=0b101, dropped=0b10))
+        self.assertEqual((p['reliable'], p['retry'], p['got'], p['dropped']), (True, True, [21, 23], [8]))
+        self.assertEqual(relay.parse_packet(data(1, 255, got=1))['got'], [0])       # the numbers wrap at 256
+        one = '01000000'
+        self.assertEqual(relay.parse_packet('3d600a14' + one + one)['got'], [53])                # flags 0x20: its second word alone, then 0x40
+        self.assertEqual(relay.parse_packet('3d600a14' + one + one)['dropped'], [9])
+        self.assertEqual(relay.parse_packet('3d800a14' + one)['dropped'], [(10 - 33) & 255])     # flags 0x80
+
+    def test_connect_and_keepalive_packets_acknowledge_nothing(self):
+        for h in ('8801000006000100342fefd0ecdf3900', '000271a501d7', '80'):
+            self.assertIsNone(relay.parse_packet(h)['ack'])
+
+
+class Window(unittest.TestCase):
+    def test_loss_stalls_until_given_up(self):
+        packets = [up(0, data(1, 0)), up(50, data(2, 0), 'lost'), up(100, data(3, 0)), down(60, sack(0, 2)),
+                   down(160, sack(0, 2, got=1)), up(550, sack(4, 0, dropped=0b10)), up(560, data(4, 0)), down(620, sack(0, 5))]
+        spans, acked, repaired = relay.window_and_repair(packets)
+        self.assertEqual(spans, [(0, 1), (50, 2), (100, 3), (560, 3)])
+        self.assertEqual([ms for _, ms in acked], [120, 120, 120])         # not the lost one
+        self.assertEqual(repaired, [(50, False, 'give up', 500)])
+
+    def test_an_ack_counts_when_the_relay_lets_it_out(self):
+        spans, _, _ = relay.window_and_repair([up(0, data(1, 0)), down(10, sack(0, 2)), up(69, data(2, 0)), up(71, data(3, 0))])
+        self.assertEqual([s for _, s in spans], [1, 2, 2])
+        spans, _, _ = relay.window_and_repair([up(0, data(1, 0)), down(10, sack(0, 2)), down(11, sack(0, 1)), up(80, data(2, 0))])
+        self.assertEqual([s for _, s in spans], [1, 1])                     # an older acknowledgement takes nothing back
+
+    def test_a_guaranteed_one_is_repeated_and_isnt_a_new_packet(self):
+        spans, _, repaired = relay.window_and_repair([up(0, data(1, 0, True), 'lone'), up(460, data(1, 0, True, retry=True))])
+        self.assertEqual((len(spans), repaired), (1, [(0, True, 'repeat', 460)]))
+
+
+    def test_only_what_reaches_the_client_acknowledges(self):
+        lost_ack = (10, 'D', 'lost', -1, 12, sack(0, 2))
+        spans, acked, _ = relay.window_and_repair([up(0, data(1, 0)), lost_ack, up(100, data(2, 0))])
+        self.assertEqual((spans, acked), ([(0, 1), (100, 2)], []))
+
+
+class Read(unittest.TestCase):
+    def run_of(self, packets, sent, here, ctls=((1000, '[delay, 60] [lone, 5000]'), (41000, '[quit, 1]'))):
+        with tempfile.TemporaryDirectory() as d:
+            with open(f'{d}/relay.csv', 'w') as f:
+                f.write('# relay port 5298 -> 5198\n')
+                lines = [(p[0], ','.join(map(str, p))) for p in packets] + [(t, f'# ctl {t:.3f} {c}') for t, c in ctls]
+                f.write('\n'.join(l for _, l in sorted(lines)) + '\n# end\n')
+            for lane, letter, rows in (('client1', 'S', sent), ('host', 'H', here)):
+                with open(f'{d}/{lane}_tel.csv', 'w') as f:
+                    f.write('M,0.000,0,x\n' + ''.join(f'{letter},{t:.3f},0,5,{s},0\n' for t, s in rows))
+            out = relay.read(d, slices=True)
+            with open(f'{d}/phase1_host_tel.csv') as f:
+                return out, f.read()
+
+    def test_a_lone_loss(self):
+        times = [50 * i for i in range(840)]
+        lost = 20000
+        packets = [up(t, data(i, 0), 'lone' if t == lost else 'pass') for i, t in enumerate(times)]
+        sent = [(t, i & 0xffff) for i, t in enumerate(times)]
+        here = [(t + 60, i) for i, t in enumerate(times) if not lost <= t < lost + 500]
+        (r,), host = self.run_of(packets, sent, here)
+        self.assertEqual((r['ctl'], r['seconds'], r['hb_per_s']), ('delay=60 lone=5000', 40, 20.0))
+        self.assertEqual(r['deliver_ms'], {'n': 640, 'p50': 60, 'p95': 60, 'max': 560})
+        self.assertEqual(r['hb_gap_ms']['max'], 550)
+        self.assertEqual(r['after_loss_ms'], {'n': 1, 'p50': 560, 'p95': 560, 'max': 560})
+        self.assertEqual(r['fresh_ms'], {'n': 1, 'p50': 560, 'p95': 560, 'max': 560})
+        self.assertTrue(host.startswith('H,5000.') or host.startswith('H,5010.'), host[:20])
+
+    def test_old_heartbeats_after_a_hold_are_not_fresh(self):
+        times = [50 * i for i in range(840)]
+        # lost at 20000; from 20560 on the host gets heartbeats 400 ms late, from 21000 on as usual; a jittered older one comes in between
+        here = [(t + 60, i) for i, t in enumerate(times) if t < 20000 or t >= 21000] + [(20090, 399), (20560, 403), (20800, 408)]
+        (r,), _ = self.run_of([up(t, data(i, 0), 'lone' if t == 20000 else 'pass') for i, t in enumerate(times)],
+                              [(t, i) for i, t in enumerate(times)], sorted(here))
+        self.assertEqual((r['after_loss_ms']['max'], r['fresh_ms']['max']), (560, 1060))
+
+    def test_a_rest_is_no_gap(self):
+        for rest in (6, 40):                                    # 300 ms, 2 s
+            times = [50 * i for i in range(840) if not 300 <= i < 300 + rest]
+            (r,), _ = self.run_of([up(t, data(i, 0)) for i, t in enumerate(times)], [(t, i) for i, t in enumerate(times)],
+                                  [(t + 60, i) for i, t in enumerate(times)])
+            self.assertEqual(r['hb_gap_ms']['max'], 50)
+
+    def test_the_link_delay_moves_a_rest(self):
+        # the client rests 15000..15300; at 150 ms the host sees that rest at 15150..15450, and a real hold at 14600..15050
+        times = [50 * i for i in range(840) if not 300 < i < 306]
+        here = [(t + 150, i) for i, t in enumerate(times) if not 14450 < t < 14900]
+        (r,), _ = self.run_of([up(t, data(i, 0), d=150) for i, t in enumerate(times)], [(t, i) for i, t in enumerate(times)], here,
+                              ((1000, '[delay, 150]'), (41000, '[quit, 1]')))
+        self.assertEqual(r['hb_gap_ms']['max'], 450)
+
+    def test_only_the_clients_packets_count(self):
+        times = [50 * i for i in range(840)]
+        host = [(t + 1, 'D', 'lost' if i % 2 else 'pass', t + 61 if not i % 2 else -1, 28, data(i, 0)) for i, t in enumerate(times)]
+        (r,), _ = self.run_of([up(t, data(i, 0)) for i, t in enumerate(times)] + host, [(t, i) for i, t in enumerate(times)],
+                              [(t + 60, i) for i, t in enumerate(times)])
+        self.assertEqual((r['packets_per_s'], r['lost_pct'], r['after_loss_ms']['n']), (20.0, 0.0, 0))
+
+    def test_repeats_and_give_ups_apart(self):
+        times = [50 * i for i in range(840)]
+        packets = [up(t, data(i, 0, i == 400), 'lone' if i in (400, 600) else 'pass') for i, t in enumerate(times)]
+        packets += [up(20460, data(400, 0, True, retry=True)), up(30510, sack(611, 0, dropped=1 << 10))]
+        (r,), _ = self.run_of(packets, [(t, i) for i, t in enumerate(times)], [(t + 60, i) for i, t in enumerate(times)])
+        self.assertEqual((r['repeat_ms']['max'], r['give_up_ms']['max']), (460, 510))
+
+    def test_seq_wraps(self):
+        times = [50 * i for i in range(840)]
+        (r,), _ = self.run_of([up(t, data(i, 0)) for i, t in enumerate(times)], [(t, (65400 + i) & 0xffff) for i, t in enumerate(times)],
+                              [(t + 60, (65400 + i) & 0xffff) for i, t in enumerate(times) if i != 135])        # 65535 comes with 0
+        self.assertEqual((r['deliver_ms']['n'], r['deliver_ms']['max']), (640, 110))
+
+
+class Problems(unittest.TestCase):
+    PLAN = [(20, 'delay=60'), (20, 'delay=60 lone=5000')]
+
+    def text(self, fate='lone', ctls=('[delay, 60]', '[delay, 60] [lone, 5000]', '[quit, 1]'), end='# end', n=60):
+        lines, t = ['# relay port 5298 -> 5198'], 0
+        for i in range(len(ctls) + 1):
+            lines += [f'{t + k},U,pass,{t + k},8,3f020000' for k in range(n)]
+            if i == 2:
+                lines.append(f'{t},U,{fate},-1,8,3f020000')
+            t += 1000
+            if i < len(ctls):
+                lines.append(f'# ctl {t}.000 {ctls[i]}')
+        return '\n'.join(lines + [end]) + '\n'
+
+    def test_a_good_run(self):
+        self.assertEqual(relay.problems(self.text(), self.PLAN), [])
+        self.assertEqual(relay.problems(self.text(), [(20, 'delay=0')] + self.PLAN), [])        # a first phase that changes nothing
+
+    def test_a_dead_relay_a_missing_phase_no_drops_no_packets(self):
+        for text, words in ((self.text(end='1,U,pass,1,8,3f'), 'did not end'), (self.text(n=5), 'fewer than 100'),
+                            (self.text(fate='pass'), 'dropped nothing'), (self.text(ctls=('[delay, 60]', '[quit, 1]')), 'never began'), ('', 'did not end')):
+            self.assertTrue(any(words in b for b in relay.problems(text, self.PLAN)), (words, relay.problems(text, self.PLAN)))
+
+
+class Files(unittest.TestCase):
+    def test_the_lanes_address_comes_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.addCleanup(setattr, relay.lanes, 'TEST', relay.lanes.TEST)
+            relay.lanes.TEST = d
+            os.mkdir(f'{d}/client1')
+            texts = {f'{d}/client1/dark_net.cfg': b'a\r\nhostaddr_default 127.0.0.1\r\nb\r\n', f'{d}/client1/cam.cfg': b'x 1\r\n'}
+            relay.write_files(texts)
+            old = relay.join_address('10.0.0.7')
+            with open(f'{d}/client1/dark_net.cfg', 'rb') as f:
+                self.assertEqual(f.read(), b'a\r\nhostaddr_default 10.0.0.7\r\nb\r\n')
+            self.assertEqual(old, texts)
+            relay.write_files(texts)
+            write, calls = relay.write_files, []
+            self.addCleanup(setattr, relay, 'write_files', write)
+            def fails_once(files):
+                calls.append(files)
+                if len(calls) == 1:
+                    raise OSError('disk')
+                write(files)
+            relay.write_files = fails_once
+            self.assertRaises(OSError, relay.join_address, '10.0.0.7')
+            self.assertEqual(calls[1:], [texts])                             # the old ones again
+            relay.write_files = write
+            relay.write_files({f'{d}/client1/dark_net.cfg': b'nothing\r\n'})
+            self.assertRaises(ValueError, relay.join_address, '10.0.0.7')
+            os.remove(f'{d}/client1/cam.cfg')
+            relay.write_files({f'{d}/client1/dark_net.cfg': texts[f'{d}/client1/dark_net.cfg']})
+            self.assertRaises(OSError, relay.join_address, '10.0.0.7')          # nothing written before all could be read
+            with open(f'{d}/client1/dark_net.cfg', 'rb') as f:
+                self.assertIn(b'127.0.0.1', f.read())
+
+
+if __name__ == '__main__':
+    unittest.main()

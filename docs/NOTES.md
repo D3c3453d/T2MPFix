@@ -143,6 +143,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [A nearly vertical jump no longer drops back when a guess ends (2026-12-23, `982db3a1…`, follow-up to item 9c)](results/2026-12-23-jump-on-the-spot.md)
 - [The catch-up no longer stalls at a landing above ~300 fps nor hops in a vertical fall (2026-12-25, `51f8f805…`, refine item 9d)](results/2026-12-25-catch-up-leftovers.md)
 - [The QA tools report no pass or number they didn't earn; the simulated loss is too gentle (2026-12-25, tools only, refine item 2c)](results/2026-12-25-harness-leftovers.md)
+- [What the game's real transport does with a lost packet: the sender stops for 0.5–1.1 s (2026-12-27, `11718578…`, refine item 9ea)](results/2026-12-27-real-transport-under-loss.md)
 
 ## Stock steering reads uninitialized stack (fixed by `steer_fix`)
 
