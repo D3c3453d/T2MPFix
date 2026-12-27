@@ -14,6 +14,7 @@ static float dist3(const float *a, const float *b)
 }
 
 #define REST_SPEED 0.05f   /* u/s: slower is standing (send_rule.h's threshold) */
+#define BUSY 1.5           /* nominal gaps per heartbeat: a player who moves or turns sends one every 1 to 1.4 (at 60 fps and more) */
 #define DELAY_SLEW 0.1     /* the delay changes by at most this share of the elapsed time */
 #define FALL_SPEED 4.0f    /* u/s down: faster is a fall (a run down a 1:4 slope: 2.8) */
 #define STEP_MIN 0.01f     /* two snapshots closer than this show no direction */
@@ -32,14 +33,17 @@ static int moving(const snap_t *s)
     return dist3(s->vel, zero) >= REST_SPEED;
 }
 
-/* Did the player stand still between `last` and the next snapshot `s`? Not if `last` moves, nor in the middle of a
- * turn on the spot: at rest in `last` and the one before it, with a new heading in `last` and again in `s`. */
-static int stood(const interp_t *b, const snap_t *last, const snap_t *s)
+/* Did the player stand still between `last` and the next snapshot `s`? Not if `last` moves. If `s` has a new heading, not if `last`
+ * was turning, nor if so many were sent in between that they came every BUSY nominal gaps or faster: the player was turning, or walking,
+ * for most of the gap (standing sends one every 300 ms, then none; on moving terrain one every 50 ms, so there it says nothing).
+ * `last`'s heading against the snapshot before it says less: the stop, or the end of a turn, may have come in the same frame, and the
+ * ring keeps only the newest. */
+static int stood(const interp_cfg_t *c, const snap_t *last, const snap_t *s)
 {
     if (moving(last)) return 0;
-    if (s->heading == last->heading || b->count < 2) return 1;
-    const snap_t *prev = cat(b, b->count - 2);
-    return moving(prev) || prev->heading == last->heading;
+    if (s->heading == last->heading) return 1;
+    if (last->turn != 0) return 0;
+    return last->relobj != 0 || s->t_ms - last->t_ms > BUSY * c->nominal_gap_ms * (int16_t)(s->seq - last->seq);
 }
 
 static void state_at(const interp_t *b, const interp_cfg_t *c, double rt, interp_out_t *o);
@@ -91,7 +95,7 @@ void interp_push(interp_t *b, const interp_cfg_t *c, const snap_t *s)
              * moving again, not a point on a slow straight line from it. Re-time it so the
              * avatar starts moving about one nominal interval before the new snapshot. Says nothing about the link.
              * A long gap while moving is loss or jitter: the path goes straight across it, and the delay grows. */
-            if (gap > 3 * c->nominal_gap_ms && stood(b, last, s)) {
+            if (gap > 3 * c->nominal_gap_ms && stood(c, last, s)) {
                 snap_t hold = *last;
                 hold.t_ms = s->t_ms - c->nominal_gap_ms;
                 if (b->count == INTERP_SLOTS) { b->head = (b->head + 1) % INTERP_SLOTS; b->count--; }

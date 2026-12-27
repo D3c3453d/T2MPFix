@@ -133,8 +133,8 @@ BARS = {
         ('speed_err_p95', '<', 5.5, 'healthy 4.49-4.85: the jitter of the receive times'),
         ('lag_ms_p95', '<', 700, 'healthy 419-437'),
         ('hb_gap_moving_max_ms', '<', 800, 'healthy 227-416, once 661; two round trips: ~730'),
-        ('facing_err_max', '<', 15, 'healthy 4.9-9.3 deg; 13.2 and 19.8 when a turn\'s start hides in a batch of heartbeats: a defect '
-                                    'of recv_fix (refine item 5e), not of the run'),
+        ('facing_err_max', '<', 15, 'healthy 4.9-9.3 deg, once 11.1: a gap of 446 ms from a walk into a turn, which is spread over it; '
+                                    'before item 5e 13.2 and 19.8 in two of five: a turn that began inside a batch was held back'),
         ('mode_lag_ms_max', '<', 1000, 'healthy 235-551, once 797; two round trips: 150 + 75 + 2 x 300 + ~40 ms = 865')]),
     'send_only': merged(COMMON, LOCAL_MODE, SEND_FIX, [
         ('heartbeats_per_s', '>=', 10, 'send_fix on the sender: healthy 16.6'),

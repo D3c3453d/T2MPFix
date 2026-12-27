@@ -219,6 +219,9 @@ int main(void)
     CHECK(send_guarantee(0x18, zero, zero, -90, -700) == 0x18 && send_guarantee(0x18, zero, zero, 1, -700) == 0x18
           && send_guarantee(0x18, zero, zero, 256, -700) == 0x18, "any turn rate but 0 is still turning");
     CHECK(send_guarantee(0x08, zero, va, 0, 0) == 0x09, "only bit 0 is added");
+    CHECK(send_turn_rate(0x18, -700) == -700 && send_turn_rate(0x19, 700) == 700 && send_turn_rate(0x1a, -700) == 0
+          && send_turn_rate(0x1b, 700) == 0 && send_turn_rate(0x18, 100) == 100 && send_turn_rate(0x1c, -700) == -700
+          && send_turn_rate(0x418, -700) == -700 && send_turn_rate(0xc018, -700) == -700, "the reported turn rate");
     CHECK(send_guarantee(0x1a, zero, va, 0, 0) == 0x1b && send_guarantee(0x18, zero, va, 90, 0) == 0x19,
           "a stop counts with flag 2 and while turning too");
     CHECK(send_guarantee(0x418, zero, va, 0, 0) == 0x419 && send_guarantee(0x418, zero, zero, 0, -700) == 0x419,

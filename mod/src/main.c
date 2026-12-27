@@ -483,9 +483,10 @@ static int new_heartbeat(int obj, uint16_t seq, uint32_t rms)
 static void tel_heartbeat(uint8_t *rg, double t)
 {
     float *info = (float *)(rg + RG_INFO + HB_POS), *v = (float *)(rg + RG_INFO + HB_VEL);
-    fprintf(g_tel, "H,%.3f,%u,%d,%u,%.3f,%.3f,%.3f,%04x,%u,%d,%.3f,%.3f,%.3f\n", t, sim_ms(), FLD(rg, RG_OBJ, int),
+    fprintf(g_tel, "H,%.3f,%u,%d,%u,%.3f,%.3f,%.3f,%04x,%u,%d,%.3f,%.3f,%.3f,%d\n", t, sim_ms(), FLD(rg, RG_OBJ, int),
             FLD(rg, RG_SEQ, uint16_t), info[0], info[1], info[2], FLD(rg, RG_INFO + HB_FLAGS, uint16_t),
-            FLD(rg, RG_INFO + HB_MODE, uint8_t), FLD(rg, RG_INFO_RELOBJ, int), v[0], v[1], v[2]);
+            FLD(rg, RG_INFO + HB_MODE, uint8_t), FLD(rg, RG_INFO_RELOBJ, int), v[0], v[1], v[2],
+            FLD(rg, RG_INFO + HB_ANGVEL_Z, int16_t));
 }
 
 static void tel_steer(uint8_t *rg, uint32_t flags, double t, const float before[3], const float target[3],

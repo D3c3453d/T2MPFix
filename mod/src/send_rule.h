@@ -16,7 +16,7 @@
  * ends, the rest state is sent again SEND_REST_REPEATS times, SEND_REST_REPEAT_MS apart. Stops no longer need that; it
  * still covers what nothing guarantees: a position that changes while the velocity is 0 (a teleport, a slide on a lift),
  * lost for good only with probability p^5 (p the loss rate). The spacing keeps them out of recv_fix's jitter estimate: interp_push() treats a receive gap over 3x the
- * send interval (150 ms) after a snapshot at rest as idle and re-times it instead of averaging it in.
+ * send interval (150 ms) after a snapshot at rest (and not in a turn) as idle and re-times it instead of averaging it in.
  *
  * Such a repeat must carry the position. The send (0x554d40 -> 0x554ac0, Observed in the disassembly at
  * 0x554af3..0x554b37) picks the smallest message that describes the change: when the flags are unchanged and both the
@@ -113,6 +113,8 @@ static inline int send_keep_pos(const float pos[3], const float vel[3], float se
 #define SEND_HB_GUARANTEED     0x1
 #define SEND_HB_NO_TURN_RATE   0x2
 #define SEND_HB_RELOBJ_CHANGED 0x4
+/* The turn rate a heartbeat reports: 0 if its field holds none. */
+static inline int16_t send_turn_rate(uint16_t flags, int16_t angvel) { return flags & SEND_HB_NO_TURN_RATE ? 0 : angvel; }
 static inline int send_is_zero3(const float *v) { return v[0] == 0 && v[1] == 0 && v[2] == 0; }
 static inline uint16_t send_guarantee(uint16_t flags, const float vel[3], const float sent_vel[3], int16_t angvel,
                                       int16_t sent_angvel)

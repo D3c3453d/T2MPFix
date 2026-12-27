@@ -10,6 +10,7 @@
 #include "engine.h"
 #include "interp.h"
 #include "sender_class.h"
+#include "send_rule.h"
 #include "common.h"
 #include "fixes.h"
 
@@ -74,6 +75,7 @@ static void pre(uint8_t *rg, double now, int new_hb, steer_info_t *si)
         s.relobj = FLD(rg, RG_RELOBJ, int32_t);
         s.mode = FLD(rg, RG_INFO + HB_MODE, uint8_t);
         s.seq = FLD(rg, RG_SEQ, uint16_t);
+        s.turn = send_turn_rate(FLD(rg, RG_INFO + HB_FLAGS, uint16_t), FLD(rg, RG_INFO + HB_ANGVEL_Z, int16_t));
         interp_push(&st->buf, &ic, &s);
         classify_sender(st, rg, now);
     }

@@ -214,18 +214,23 @@ static void test_rest_gaps(void)
     }
 }
 
-/* Stopped while turning, then off again in a new direction: that was a stand, not a turn on the spot. */
+/* Stopped while turning, then off again in a new direction, or the same though the rate still shows the turn: that was a stand,
+ * not a turn on the spot. */
 static void test_stop_in_a_turn(void)
 {
-    interp_t b; walk(&b, 20, 50);
-    snap_t stop = mk(50, 0.75f, 0, 0, 0, 0, 0, 2000), go = mk(300, 1.5f, 0, 0, 15, 0, 0, 5000);
-    interp_push(&b, &CFG, &stop);
-    double wanted = interp_delay(&b, &CFG);
-    interp_push(&b, &CFG, &go);
-    CHECK(interp_delay(&b, &CFG) == wanted, "delay %.1f -> %.1f", wanted, interp_delay(&b, &CFG));
-    interp_out_t o;
-    interp_sample(&b, &CFG, 240 + interp_delay(&b, &CFG), &o);
-    CHECK(fabsf(o.pos[0] - 0.75f) < 1e-4f && o.heading == 2000, "slid to %.3f, heading %u", o.pos[0], o.heading);
+    for (int k = 0; k < 2; k++) {
+        interp_t b; walk(&b, 20, 50);
+        snap_t stop = mk(50, 0.75f, 0, 0, 0, 0, 0, 2000), go = mk(300, 1.5f, 0, 0, 15, 0, 0, k ? 2000 : 5000);
+        stop.turn = k ? 6000 : 0;
+        go.seq = 1;
+        interp_push(&b, &CFG, &stop);
+        double wanted = interp_delay(&b, &CFG);
+        interp_push(&b, &CFG, &go);
+        CHECK(interp_delay(&b, &CFG) == wanted, "case %d: delay %.1f -> %.1f", k, wanted, interp_delay(&b, &CFG));
+        interp_out_t o;
+        interp_sample(&b, &CFG, 240 + interp_delay(&b, &CFG), &o);
+        CHECK(fabsf(o.pos[0] - 0.75f) < 1e-4f && o.heading == 2000, "case %d: slid to %.3f, heading %u", k, o.pos[0], o.heading);
+    }
 }
 
 /* Everything along z: a faller is moving, a drop of 21 is a teleport, the path goes down, the extrapolation stays; the heading
@@ -262,30 +267,83 @@ static void test_full_ring(void)
     CHECK(b.s[b.head].t_ms == -28 * 50, "oldest %.0f", b.s[b.head].t_ms);
 }
 
-/* Turning on the spot: a gap in the turn is loss (even turn); the rest after it and the start of it are not. */
+/* Turning on the spot: a gap in the turn is loss (even turn); the rest after it and the start of it are not. Nor is a turn that was
+ * over (rate 0), though its last heartbeats came in one frame: the next turn must not start early and creep through the stand. But if
+ * so many heartbeats are missing in the gap (200 ms) that the player must have been turning for nearly all of it, it was no stand. */
 static void test_turn_on_the_spot(void)
 {
-    static const struct { uint16_t before, last, next; int idle; } K[] = {
-        { 1000, 2000, 6000, 0 }, { 1000, 2000, 2000, 1 }, { 2000, 2000, 6000, 1 } };
-    for (int k = 0; k < 3; k++) {
+    static const struct { uint16_t before, last, next; int16_t turn; int seqs, idle; } K[] = {
+        { 1000, 2000, 6000, 6000, 1, 0 }, { 1000, 2000, 2000, 6000, 1, 1 }, { 2000, 2000, 6000, 0, 1, 1 }, { 1000, 2000, 6000, 0, 1, 1 },
+        { 2000, 2000, 6000, 1, 1, 0 }, { 6000, 5000, 3000, -6000, 1, 0 }, { 6000, 5000, 3000, -1, 1, 0 }, { 2000, 2000, 6000, 256, 1, 0 },
+        { 2000, 2000, 6000, 0, 2, 1 }, { 2000, 2000, 6000, 0, 3, 0 }, { 1000, 2000, 6000, 0, 4, 0 }, { 1000, 2000, 2000, 0, 4, 1 } };
+    for (int k = 0; k < 12; k++) {
         interp_t b; interp_reset(&b);
         for (int i = 0; i < 5; i++) {
             snap_t s = mk(i * 50, 0, 0, 0, 0, 0, 0, i < 4 ? K[k].before : K[k].last);
+            s.turn = i < 4 ? 0 : K[k].turn;
+            s.seq = (uint16_t)(65531 + i);
             interp_push(&b, &CFG, &s);
         }
         double avg = b.avg_gap_ms;
         snap_t s = mk(400, 0, 0, 0, 0, 0, 0, K[k].next);
+        s.seq = (uint16_t)(65535 + K[k].seqs);
         interp_push(&b, &CFG, &s);
         CHECK((b.avg_gap_ms == avg) == K[k].idle, "turn case %d: avg gap %.1f -> %.1f", k, avg, b.avg_gap_ms);
         interp_out_t o;
         interp_sample(&b, &CFG, 300 + interp_delay(&b, &CFG), &o);
-        CHECK(o.heading == (K[k].idle ? K[k].last : 4000), "turn case %d: heading %u half way", k, o.heading);
+        CHECK(o.heading == (K[k].idle ? K[k].last : (K[k].last + K[k].next) / 2), "turn case %d: heading %u half way", k, o.heading);
     }
-    /* the very first snapshot has none before it: taken as standing */
+    /* the edges: a heartbeat every 75 ms (1.5 nominal gaps) is still turning, a hair more isn't, nor on a lift, where a player who stands
+     * sends as often; the least new heading is one; a turn into a walk; a stand that ends in a turn; a long outage; a seq that restarts */
+    static const struct { double gap; uint16_t next; int16_t turn, then; int seqs; float vel; int lift, idle; double nominal; } E[] = {
+        { 225, 6000, 0, 0, 3, 0, 0, 0, 50 }, { 226, 6000, 0, 0, 3, 0, 0, 1, 50 }, { 200, 2001, 6000, 0, 1, 0, 0, 0, 50 },
+        { 200, 6000, 6000, 0, 1, 11, 0, 0, 50 }, { 150, 2000, 0, 0, 1, 0, 0, 0, 50 }, { 300, 6000, 0, 6000, 1, 0, 0, 1, 50 },
+        { 400, 6000, 0, 0, 8, 11, 0, 0, 50 }, { 15000, 6000, 0, 0, 300, 0, 0, 0, 50 }, { 400, 6000, 0, 6000, 8, 0, 77, 1, 50 },
+        { 400, 6000, 6000, 6000, 8, 0, 77, 0, 50 }, { 10000, 6000, 0, 6000, -4960, 0, 0, 1, 50 }, { 600, 6000, 0, 0, 5, 0, 0, 0, 100 },
+        { 300, 6000, 0, 6000, 6, 0, 0, 0, 50 } };
+    for (int k = 0; k < 13; k++) {
+        interp_t b; walk(&b, 20, 50);
+        interp_cfg_t cfg = CFG;
+        cfg.nominal_gap_ms = E[k].nominal;
+        snap_t last = mk(50, 0, 0, 0, 0, 0, 0, 2000), s = mk(50 + E[k].gap, 0, 0, 0, E[k].vel, 0, 0, E[k].next);
+        last.turn = E[k].turn; s.turn = E[k].then; last.seq = 5000; s.seq = (uint16_t)(5000 + E[k].seqs);
+        last.relobj = s.relobj = E[k].lift;
+        interp_push(&b, &cfg, &last);
+        double avg = b.avg_gap_ms;
+        interp_push(&b, &cfg, &s);
+        CHECK((b.avg_gap_ms == avg) == E[k].idle, "edge %d: avg gap %.1f -> %.1f", k, avg, b.avg_gap_ms);
+    }
+    /* the very first snapshot, not turning: taken as standing */
     interp_t b; interp_reset(&b);
     snap_t s0 = mk(0, 0, 0, 0, 0, 0, 0, 1000), s1 = mk(300, 0, 0, 0, 0, 0, 0, 3000);
     interp_push(&b, &CFG, &s0); interp_push(&b, &CFG, &s1);
     CHECK(b.avg_gap_ms == 0, "first gap measured: %.1f", b.avg_gap_ms);
+}
+
+/* A walker stops and turns; the stop came in the same frame as the turn's first heartbeats, so the ring has only the newest: at rest,
+ * already turned (refine item 5e; recorded: 296 ms, 43 degrees each). The turn goes on through the gap, evenly, and the gap counts for
+ * the delay. The avatar doesn't leave its place. The rate alone says so here (the seqs, 6 on in the recorded one, would too); with rate 0
+ * it was a stop: test_stop_in_a_turn. */
+static void test_turn_hidden_in_a_batch(void)
+{
+    static const int16_t RATE[] = { -6000, -1475, 6000 };
+    for (int k = 0; k < 3; k++) {
+        int dir = RATE[k] < 0 ? -1 : 1;
+        interp_t b; walk(&b, 20, 50);
+        snap_t last = mk(200, 0.75f, 0, 0, 0, 0, 0, (uint16_t)(dir * 7900)), s = mk(500, 0.75f, 0, 0, 0, 0, 0, (uint16_t)(dir * 15900));
+        last.seq = 5; last.turn = RATE[k];
+        s.seq = 6; s.turn = (int16_t)(dir * 6000);
+        interp_push(&b, &CFG, &last);
+        double avg = b.avg_gap_ms;
+        interp_push(&b, &CFG, &s);
+        CHECK(b.avg_gap_ms > avg, "rate %d: the gap doesn't count: %.1f -> %.1f", RATE[k], avg, b.avg_gap_ms);
+        for (int q = 1; q < 4; q++) {
+            interp_out_t o;
+            interp_sample(&b, &CFG, 200 + 75 * q + interp_delay(&b, &CFG), &o);
+            CHECK(o.heading == (uint16_t)(dir * (7900 + 2000 * q)), "rate %d, %d/4 of the gap: heading %u", RATE[k], q, o.heading);
+            CHECK(fabsf(o.pos[0] - 0.75f) < 1e-4f, "rate %d: slid to %.3f", RATE[k], o.pos[0]);
+        }
+    }
 }
 
 /* Boarding a lift or a teleport starts a new path at the new place; the link's estimate stays. */
@@ -1324,6 +1382,7 @@ int main(void)
     test_moving_gap();
     test_rest_gaps();
     test_turn_on_the_spot();
+    test_turn_hidden_in_a_batch();
     test_stop_in_a_turn();
     test_vertical_and_heading();
     test_full_ring();

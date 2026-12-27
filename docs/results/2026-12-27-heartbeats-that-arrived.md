@@ -23,7 +23,7 @@ report-only there and stays the bar on localhost, which has no D rows.
 - `regress.sh`, two whole runs: **the first FAILED one bar**, `facing_err_max` 19.8° (bar < 15) at 150 ± 75 / 10 %; the second ALL PASS (7.2°). The new bar passed in both (16.58–16.63).
 - analyze.py before and after the change on 40 stored runs: identical but for the new key.
 
-## The failed bar: a turn that starts inside a batch (a defect of recv_fix, open: refine item 5e)
+## The failed bar: a turn that starts inside a batch (a defect of recv_fix; fixed in refine item 5e: `2026-12-27-turn-hidden-in-a-batch.md`)
 The walker stops and starts to turn; both arrive in one batch, and recv_fix keeps only the newest heartbeat of a frame: a player at rest, already turned a little, after one who walked. If the next batch comes more than 150 ms
 later, `stood()` (`interp.c`) takes this for a finished stop, so the gap is retimed as a stand: the heading waits and then turns the whole way in ~50 ms (the drawn one follows at the engine's own turn speed).
 Observed in the five `link_fix` runs at 150 ± 75 / 10 %, five such places, each with the target heading within 1.5° of the old one through the hold and at the new one after it:

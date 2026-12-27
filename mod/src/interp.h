@@ -13,6 +13,7 @@ typedef struct {
     int32_t  relobj;
     uint8_t  mode;        /* the heartbeat's: 0 stand, 1 crouch, 2 swim, 3 ladder/rope, 6 jump, 7 dead, 10 mantling */
     uint16_t seq;         /* the heartbeat's: a step of more than 1 = some are missing (or came in the same frame) */
+    int16_t  turn;        /* the heartbeat's turn rate over the sender's last 8 frames; 0 = not turning (or slower than 3 deg/s) */
 } snap_t;
 
 typedef struct {

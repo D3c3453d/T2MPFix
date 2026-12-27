@@ -147,6 +147,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [The netsim is a DirectPlay link per player and matches the real one; the fixed avatar misses the net bars on it (2026-12-27, `6082861e…`, refine item 9eb)](results/2026-12-27-netsim-models-the-link.md)
 - [link_fix: copies of DirectPlay's packets, so a lost one no longer stops the avatar (2026-12-27, `ed0d714a…`, refine item 9f)](results/2026-12-27-link-fix.md)
 - [`net_delivered_per_s` counts the heartbeats that arrived; a turn that starts inside a batch is held back (2026-12-27, `ed0d714a…`, refine item 3ca)](results/2026-12-27-heartbeats-that-arrived.md)
+- [A turn that starts inside a batch of heartbeats is no longer held back: recv_fix reads the turn rate and the seqs (2026-12-27, `e028019a…`, refine item 5e)](results/2026-12-27-turn-hidden-in-a-batch.md)
 
 ## Stock steering reads uninitialized stack (fixed by `steer_fix`)
 
