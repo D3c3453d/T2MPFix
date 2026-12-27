@@ -51,6 +51,8 @@ extern uintptr_t g_base;
 #define A_NETMANAGER         0xab8318  /* cNetManager* (0x43b3ac) */
 #define NETMAN_SENDER        0x132     /* field: DirectPlay id of the player whose message a handler runs for, else -1 (0x437be1) */
 #define DPLAY_MAX_PLAYERS    8         /* dwMaxPlayers the host gives DirectPlay (0x684254), host included */
+#define A_NET                0xac57b8  /* the DirectPlay object (set in its constructor, 0x683460) */
+#define NET_PEER             0x10      /* field: IDirectPlay8Peer*, NULL until a session is hosted or joined (0x683f60, 0x684170) */
 #define A_OBJ_NETWORKING     0xab83ac  /* IObjectNetworking*: vtable slots below, each BOOL __stdcall (this, obj) */
 #define OBJNET_IS_PROXY      0x1c      /* owned by another machine */
 #define OBJNET_HOSTED_HERE   0x20      /* owned by this machine */

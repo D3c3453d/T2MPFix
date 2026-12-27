@@ -9,7 +9,7 @@
 #   4. game runs 2 and 3: the lava targets with damage_fix=0, then with damage_fix=1 (it kills the player).
 #   testmap.sh [testmap.py options for run 1, e.g. --shots]
 # Env: MODE (lanes.py setup mode, default stock), SKIP_OFFLINE=1, SKIP_LAVA=1, T2_WORKSPACE (default two levels above
-# the repo). The game runs ignore the caller's FM, FM_DIR, DAMAGE, MAXP, STEER, NETSIM, NET_REORDER: they install the FM checked
+# the repo). The game runs ignore the caller's FM, FM_DIR, DAMAGE, MAXP, STEER, LINK, NETSIM, NET_REORDER: they install the FM checked
 # above and verify its hash in the lane. Prints one line per target and at the end ALL PASS, FAIL, or, when what ran passed but
 # SKIP_… or an option (any but --shots) left something out, PARTIAL with what was left out (exit 0). Each game run ends with a normal
 # quit (lanes.py quit_games). Exits 1 if anything fails, including a quit that isn't normal, a crash dump
@@ -58,7 +58,7 @@ result $? "zones.json matches spec.py (else rebuild: tools/testmap/build.sh)"
 [ "$fail" = 0 ] || { echo "FAIL before the game runs"; exit 1; }
 
 python3 -I lanes.py check_unlocked || exit 1
-clean_env() { env -u FM -u FM_DIR -u DAMAGE -u MAXP -u STEER -u NETSIM -u NET_REORDER "$@"; }
+clean_env() { env -u FM -u FM_DIR -u DAMAGE -u MAXP -u STEER -u LINK -u NETSIM -u NET_REORDER "$@"; }
 restore() {   # the host lane as before any run: stock, idle, no FM; returns 1 if that did not work (review T10)
   python3 -I lanes.py kill >/dev/null || { echo "FAIL restore: lanes.py kill"; return 1; }
   clean_env python3 -I lanes.py setup stock host:idle >/dev/null || { echo "FAIL restore: lanes.py setup"; return 1; }

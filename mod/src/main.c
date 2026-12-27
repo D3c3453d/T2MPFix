@@ -1,5 +1,6 @@
 /* T2MPFix: fixes for Thief 2 NewDark 1.29 multiplayer, as independent modules (see fixes.h):
- *  - smooth remote players: send_fix (fix_send.c) + recv_fix (fix_recv.c);
+ *  - smooth remote players: send_fix (fix_send.c) + recv_fix (fix_recv.c) + link_fix (fix_link.c: a lost packet
+ *    doesn't hold up the ones behind it);
  *  - stock steering for players that aren't interpolated: steer_fix (fix_steer.c);
  *  - the player limit: max_players (fix_players.c);
  *  - damage from local-only hazards (e.g. lava): damage_fix (fix_damage.c).
@@ -31,7 +32,7 @@ int g_hook_mask;
 int g_hooked;
 static int g_pinned;
 
-static const fix_t *const fixes[] = { &fix_send, &fix_recv, &fix_steer, &fix_players, &fix_damage };
+static const fix_t *const fixes[] = { &fix_send, &fix_recv, &fix_steer, &fix_link, &fix_players, &fix_damage };
 #define N_FIXES (int)(sizeof fixes / sizeof fixes[0])
 static int fix_on[N_FIXES];
 
@@ -405,10 +406,13 @@ static void netsim_init(void)
     for (int i = 0; i < N; i++)
         if (!hook(h[i].va, h[i].det, h[i].orig, h[i].name)) { logf_("netsim: hook failed, off"); return; }
     net_q.rng = net_seed_state(cfg.net.seed);
+    cfg.net.pause_max_ms = link_model(&cfg.net.copies, &cfg.net.copy_ms);
     net_ready = 1;
     char what[256];
     net_describe(&cfg.net, what, sizeof what);
     logf_("netsim: %s", what);
+    logf_("netsim link: %d copies, %d ms apart, longest retry pause %d ms (our own link_fix, taken for the senders' too)", cfg.net.copies,
+          cfg.net.copy_ms, cfg.net.pause_max_ms ? cfg.net.pause_max_ms : NET_PAUSE_MAX_MS);
 }
 
 static void __cdecl hk_ghost_frame(int dt_ms)

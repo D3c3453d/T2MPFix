@@ -30,7 +30,7 @@ fail=0
 mkdir -p results; marker=$(mktemp -p results .run_ab_start.XXXXXX)   # crash dumps newer than this are this run's
 trap 'rm -f "$marker"' EXIT
 for mode in "$@"; do
-  out=results/${stamp}_${mode}_${mover}${tag:+_net$tag}${reorder}${STEER:+_steer$STEER}${BOT:+_$BOT}
+  out=results/${stamp}_${mode}_${mover}${tag:+_net$tag}${reorder}${STEER:+_steer$STEER}${LINK:+_link$LINK}${BOT:+_$BOT}
   mkdir -p "$out" || { echo "FAIL $mode: mkdir (a NETSIM too long for a folder name?)"; exit 1; }
   if [ "$mover" = host ]; then bots="host:$bot client1:idle"; else bots="host:idle client1:$bot"; fi
   started=0

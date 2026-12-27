@@ -1,8 +1,9 @@
 T2MPFix for Thief II multiplayer (NewDark 1.29) - four separate fixes
 ======================================================================
 
-1. Smooth remote players (send_fix=1, recv_fix=1): other players' avatars are shown on their real
-   path instead of lagging, sticking on geometry, floating or vanishing.
+1. Smooth remote players (send_fix=1, recv_fix=1, link_fix=1): other players' avatars are shown on
+   their real path instead of lagging, sticking on geometry, floating or vanishing, and don't stop
+   whenever the connection loses a packet.
 2. Stock steering bug (steer_fix=1): players without T2MPFix no longer drift several units behind.
 3. Player limit (max_players=8): up to 8 players can join (DirectPlay's limit); stock's cap is off by
    one, so the last player to join drops others. Example: a 4th player joining kicks two others.

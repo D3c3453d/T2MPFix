@@ -4,7 +4,7 @@ delays and drops packets. No netsim: what is measured is DirectPlay itself.
 
   relay.py run <out folder> <mode> <host bot> <client bot> "<secs> <ctl>" ["<secs> <ctl>"...]
       one session, host + client1; each phase applies <ctl> (relay.ps1: delay= jitter= loss= up= down= lone= lonedown= hole=1) for
-      <secs>. Leaves host_tel.csv, client1_tel.csv, both logs and relay.csv in the folder (a new one). Exit 1 if the session didn't
+      <secs>; "<secs> <ctl>; <QA command>; ..." first runs those in both games. Leaves host_tel.csv, client1_tel.csv, both logs and relay.csv in the folder (a new one). Exit 1 if the session didn't
       start, a quit wasn't normal, or relay.csv shows that the phases didn't run as asked (problems()).
   relay.py read <folder> [--slices]
       per phase of >= 20 s (its first 4 s left out: the link just changed), client1's side as the sender: what became of its
@@ -105,8 +105,8 @@ def problems(text, plan):
     return bad
 
 
-def session(mode, bots, plan):
-    """Launch, join through the relay, run the phases, quit. True if all of it went well."""
+def session(mode, bots, plan, qa_cmds):
+    """Launch, join through the relay, run the phases (qa_cmds: each one's QA commands), quit. True if all of it went well."""
     if not lanes.launch('host', 'client1') or lanes.check_ran(mode, *bots) is False:
         return False
     lanes.park_cursor()
@@ -117,8 +117,11 @@ def session(mode, bots, plan):
     lanes.start('host')
     if lanes.wait_ingame('host', 'client1', '60') is False:
         return False
-    for secs, text in plan:
+    for (secs, text), cmds in zip(plan, qa_cmds):
         ctl(text)
+        for lane in ('client1', 'host') if cmds else ():
+            if lanes.qa(lane, cmds) is None:
+                return False
         time.sleep(secs)
     ctl('delay=0')
     time.sleep(3)
@@ -126,6 +129,7 @@ def session(mode, bots, plan):
 
 
 def run(out, mode, host_bot, client_bot, *phases):
+    phases, qa_cmds = zip(*[(p.split(';', 1) + [''])[:2] for p in phases])
     plan = [(float(p.split()[0]), ' '.join(p.split()[1:])) for p in phases]
     if os.path.exists(f'{out}/relay.csv'):
         sys.exit(f'FAIL {out} holds a run already')
@@ -139,7 +143,7 @@ def run(out, mode, host_bot, client_bot, *phases):
     ok, old = False, {}
     try:
         old = join_address(addr)
-        ok = session(mode, bots, plan)
+        ok = session(mode, bots, plan, qa_cmds)
     finally:
         try:
             ctl('quit=1')
@@ -222,10 +226,29 @@ def spread(v):
     return {'n': len(v), 'p50': pct(v, .5), 'p95': pct(v, .95), 'max': round(max(v), 1) if v else None}
 
 
+COPY_WITHIN = 230       # ms: link_fix's last copy leaves 120 ms after its packet, at most 100 late
+REPEAT_WITHIN = 150     # ms: the same for a repeat's copies: DirectPlay's own repeats are > 150 ms apart
+
+
+def copies_of(packets):
+    """link_fix's copies: the indices in packets of data packets that are byte for byte one the same side sent shortly before."""
+    first, found = {}, set()
+    for i, (t, way, _, _, _, h) in enumerate(packets):
+        p = parse_packet(h)
+        if p['data']:
+            if t - first.get((way, h), -1e9) <= (REPEAT_WITHIN if p['retry'] else COPY_WITHIN):
+                found.add(i)
+            else:
+                first[way, h] = t
+    return found
+
+
 def window_and_repair(packets):
     """The client's data packets as its DirectPlay saw them -> [(ms, span: packets from the oldest unacknowledged one to this new one)],
-    [(ms, ms sent -> acknowledged)], [(ms lost, reliable, 'repeat' | 'give up', ms until then)]."""
-    events = sorted([(t, 0, fate, h) for t, way, fate, _, _, h in packets if way == 'U']
+    [(ms, ms sent -> acknowledged)], [(ms lost, reliable, 'copy' | 'repeat' | 'give up', ms until then)]; 'copy': one of link_fix's got through."""
+    copies = copies_of(packets)
+    events = sorted([(t, 0, 'copy' if i in copies and fate == 'pass' else 'copy lost' if i in copies else fate, h)
+                     for i, (t, way, fate, _, _, h) in enumerate(packets) if way == 'U']
                     + [(out, 1, fate, h) for _, way, fate, out, _, h in packets if way == 'D' and fate == 'pass'], key=lambda e: e[:2])
     oldest, sent, lost, spans, acked, repaired = None, {}, {}, [], [], []      # sent: seq -> ms, None once it was lost
     for t, incoming, fate, h in events:
@@ -240,6 +263,10 @@ def window_and_repair(packets):
                     acked.append((t, t - at))
             if (p['ack'] - oldest) & 0xff < 128:
                 oldest = p['ack']
+            continue
+        if fate == 'copy' and p['seq'] in lost:
+            repaired.append((*lost.pop(p['seq']), 'copy', t))
+        if fate.startswith('copy'):
             continue
         for s in p['dropped']:
             if s in lost:
@@ -312,15 +339,16 @@ def read_netsim(folder):
 
 
 def read(folder, slices=False):
-    """One dict per phase: hb_per_s, packets_per_s (client1's), lost_pct; deliver_ms (a heartbeat's send -> the host's first H row with
+    """One dict per phase: hb_per_s, packets_per_s and copies_per_s (client1's data packets, link_fix's copies of them), lost_pct (without the copies); deliver_ms (a heartbeat's send -> the host's first H row with
     it or a later one), hb_gap_ms (between H rows while the client kept sending: steady()), after_loss_ms (a dropped data packet -> the first H
     row with a heartbeat sent after the drop), fresh_ms (-> the first of those that is no older than usual: the phase's median + 50),
-    span (packets in flight, how often), ack_ms, repeat_ms and
-    give_up_ms (a lost packet -> its repetition, or the word that it won't come)."""
+    span (packets in flight, how often), ack_ms, copy_ms, repeat_ms and
+    give_up_ms (a lost packet -> its first copy that gets through, its repetition, or the word that it won't come)."""
     if not os.path.exists(f'{folder}/relay.csv'):
         return [read_netsim(folder)]
     phases, packets = load(folder)
     spans, acked, repaired = window_and_repair(packets)
+    copies = copies_of(packets)
     sent = [(float(r[1]), int(r[4])) for r in rows_of(f'{folder}/client1_tel.csv', 'S')]
     here = [(float(r[1]), int(r[4])) for r in rows_of(f'{folder}/host_tel.csv', 'H')]
     res = []
@@ -330,15 +358,17 @@ def read(folder, slices=False):
         t0 = begin + 4000
         inside = lambda t: t0 <= t < end
         delay = float((re.search(r'\bdelay=([\d.]+)', ctl_text) or [0, 0])[1])
-        mine = [p for p in packets if p[1] == 'U' and inside(p[0])]
+        mine = [(i, p) for i, p in enumerate(packets) if p[1] == 'U' and inside(p[0])]
+        copied, mine = sum(i in copies for i, _ in mine), [p for i, p in mine if i not in copies]
         data = [p for p in mine if parse_packet(p[5])['data']]
         hb = heartbeats(sent, here, [p[0] for p in data if p[2] != 'pass'], delay, t0, end)
         flight = [s for t, s in spans if inside(t)]
         res.append({'phase': n, 'ctl': ctl_text, 'seconds': round((end - begin) / 1000), 'hb_per_s': hb['hb_per_s'],
-                    'packets_per_s': round(len(data) / (end - t0) * 1000, 1),
+                    'packets_per_s': round(len(data) / (end - t0) * 1000, 1), 'copies_per_s': round(copied / (end - t0) * 1000, 1),
                     'lost_pct': round(100 * sum(p[2] != 'pass' for p in mine) / max(1, len(mine)), 1),
                     **{k: hb[k] for k in ('deliver_ms', 'hb_gap_ms', 'after_loss_ms', 'fresh_ms')}, 'span': {s: flight.count(s) for s in sorted(set(flight))},
                     'ack_ms': spread([ms for t, ms in acked if inside(t)]),
+                    'copy_ms': spread([ms for t, _, how, ms in repaired if inside(t) and how == 'copy']),
                     'repeat_ms': spread([ms for t, _, how, ms in repaired if inside(t) and how == 'repeat']),
                     'give_up_ms': spread([ms for t, _, how, ms in repaired if inside(t) and how == 'give up'])})
         if slices:

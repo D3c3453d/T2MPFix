@@ -74,6 +74,18 @@ class Window(unittest.TestCase):
         self.assertEqual((spans, acked), ([(0, 1), (100, 2)], []))
 
 
+    def test_link_fixes_copies(self):
+        a, b = data(1, 0), data(2, 0)
+        packets = [up(0, a, 'lone'), up(20, a, 'lost'), up(50, b), up(60, a), up(70, b), up(110, b, 'lost'), up(120, a), down(125, sack(0, 3))]
+        self.assertEqual(relay.copies_of(packets), {1, 3, 4, 5, 6})
+        spans, acked, repaired = relay.window_and_repair(packets)
+        self.assertEqual((spans, repaired), ([(0, 1), (50, 2)], [(0, False, 'copy', 60)]))       # the first copy that got through
+        self.assertEqual(acked, [(185, 135)])                                                   # from the packet's own send, not a copy's
+        later = [up(0, a), up(relay.COPY_WITHIN + 1, a), down(500, a)]                           # the same number again, and the other side's
+        self.assertEqual(relay.copies_of(later), set())
+        self.assertEqual(relay.copies_of([up(0, sack(0, 3)), up(20, sack(0, 3))]), set())        # only data packets
+
+
 class Read(unittest.TestCase):
     def run_of(self, packets, sent, here, ctls=((1000, '[delay, 60] [lone, 5000]'), (41000, '[quit, 1]'))):
         with tempfile.TemporaryDirectory() as d:
@@ -109,6 +121,22 @@ class Read(unittest.TestCase):
         (r,), _ = self.run_of([up(t, data(i, 0), 'lone' if t == 20000 else 'pass') for i, t in enumerate(times)],
                               [(t, i) for i, t in enumerate(times)], sorted(here))
         self.assertEqual((r['after_loss_ms']['max'], r['fresh_ms']['max']), (560, 1060))
+
+    def test_link_fixes_copies_are_counted_apart(self):
+        times, packets = [50 * i for i in range(840)], []
+        for i, t in enumerate(times):
+            packets += [up(t, data(i, 0), 'lone' if i == 400 else 'pass')] + [up(t + d, data(i, 0)) for d in (20, 60, 120)]
+        (r,), _ = self.run_of(sorted(packets), [(t, i) for i, t in enumerate(times)], [(t + 60 + 20 * (i == 400), i) for i, t in enumerate(times)])
+        self.assertEqual((r['packets_per_s'], r['copies_per_s'], r['copy_ms'], r['repeat_ms']['n']),
+                         (20.0, 60.0, {'n': 1, 'p50': 20, 'p95': 20, 'max': 20}, 0))
+        self.assertEqual((r['lost_pct'], r['after_loss_ms']['n']), (0.1, 1))
+
+    def test_copies_are_timed_from_the_packet_itself(self):
+        h = data(1, 0)
+        self.assertEqual(relay.copies_of([up(0, h), up(120, h), up(240, h)]), {1})
+        self.assertEqual(relay.copies_of([up(0, h), up(229, h), up(460, h)]), {1})
+        again = data(1, 0, True, retry=True)
+        self.assertEqual(relay.copies_of([up(0, again), up(149, again), up(300, again)]), {1})       # DirectPlay's second repeat
 
     def test_a_rest_is_no_gap(self):
         for rest in (6, 40):                                    # 300 ms, 2 s

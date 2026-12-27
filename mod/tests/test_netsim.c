@@ -918,8 +918,132 @@ static void test_outage_edges(void)
     CHECK(r >= NET_REPEATS && r <= NET_REPEATS + 1, "%d", r);
 }
 
+/* link_fix on: every packet and acknowledgement crosses 1 + copies times. */
+static void test_link_fix(void)
+{
+    net_cfg_t c = { .delay_ms = 60, .seed = 1, .lone_ms = 5000 }, on = c;
+    on.copies = 3; on.copy_ms = 20; on.pause_max_ms = 1000;
+    begin(1);                                   /* the first packet of all is the lone one that gets lost */
+    for (int i = 0; i < 20; i++) { until(&on, 1000 + 60 * i - 1); send1(&on, 1000 + 60 * i, 5, i, NET_TERSE); }
+    until(&on, 4000);
+    CHECK(of(0)->at == 1080 && !of(0)->lost, "a lost packet's first copy arrives 20 ms after it would have: %g", of(0)->at);
+    CHECK(q.packets_lost == 1 && q.loss[0].at == 1000 && q.resent == 0, "it still counts as lost, nothing is repeated");
+    for (int i = 1; i < 20; i++) CHECK(!of(i)->lost && of(i)->at < 1000 + 60 * i + 60 + 125, "heartbeat %d isn't held: %g", i, of(i)->at);
+    begin(1);
+    for (int i = 0; i < 20; i++) { until(&c, 1000 + 60 * i - 1); send1(&c, 1000 + 60 * i, 5, i, NET_TERSE); }
+    until(&c, 4000);
+    CHECK(of(0)->lost && of(1)->at > 1400, "without link_fix it is gone and the next one held: %g", of(1)->at);
+    /* the packet itself and two copies in a blackout: the third gets through */
+    net_cfg_t b = { .delay_ms = 60, .seed = 1, .blackout_every_ms = 10000, .blackout_ms = 100, .copies = 3, .copy_ms = 20, .pause_max_ms = 1000 };
+    begin(1);
+    until(&b, 999); send1(&b, 1000, 5, 0, NET_TERSE);
+    until(&b, 10999); send1(&b, 11000, 5, 1, NET_TERSE);
+    until(&b, 12000);
+    CHECK(of(1)->at == 11180, "sent again at 11020, 11060 and 11120: %g", of(1)->at);
+    /* loss: about the third power, for packets and for acknowledgements */
+    net_cfg_t l = { .delay_ms = 20, .seed = 1, .loss_pct = 40, .copies = 2, .copy_ms = 1, .pause_max_ms = 1000 };
+    begin(3);
+    for (int i = 0; i < 4000; i++) { until(&l, 1000 + 100 * i - 1); send1(&l, 1000 + 100 * i, 5, i, NET_TERSE); }
+    until(&l, 1000 + 100 * 4000 + 9000);
+    int gone = 0;
+    for (int i = 0; i < gots; i++) gone += got[i].lost;
+    CHECK(gone > 4000 * 0.064 * 0.7 && gone < 4000 * 0.064 * 1.3, "of 40 %%, 6.4 %% stay lost: %d of 4000", gone);
+    CHECK(q.packets_lost > 0.37 * q.packets && q.packets_lost < 0.43 * q.packets, "the first ones: %u of %u", q.packets_lost, q.packets);
+    /* where nothing is lost, copies change nothing */
+    net_cfg_t j = { .delay_ms = 100, .jitter_ms = 90, .seed = 1 };
+    double plain[300];
+    for (int on = 0; on < 2; on++) {
+        if (on) { j.copies = 3; j.copy_ms = 1; j.pause_max_ms = 1000; }
+        begin(4);
+        for (int i = 0; i < 300; i++) { until(&j, 1000 + 60 * i - 1); send1(&j, 1000 + 60 * i, 5, i, NET_TERSE); }
+        until(&j, 30000);
+        for (int i = 0; i < 300; i++) if (on) CHECK(of(i)->at == plain[i], "heartbeat %d: %g, not %g", i, of(i)->at, plain[i]); else plain[i] = of(i)->at;
+    }
+    /* acknowledgements have copies too: at 50 % loss nearly every one gets through, so few packets are repeated for want of one */
+    net_cfg_t a = { .delay_ms = 20, .seed = 1, .loss_pct = 50, .copies = 3, .copy_ms = 1, .pause_max_ms = 1000 };
+    int put_off = 0;
+    begin(5);
+    net_link_t *k = &q.link[0];
+    k->used = 1; k->answer = HUGE_VAL; k->sent = k->next = 1;
+    for (int i = 0; i < 1000; i++) { k->answers = 0; net_answer(&q, &a, k, 1000 * i); put_off += !k->answers; }
+    CHECK(put_off > 1000 / 16 * 0.6 && put_off < 1000 / 16 * 1.5, "of 1000 acknowledgements a sixteenth is lost: %d", put_off);
+    /* a newer acknowledgement isn't held up by an older one's late copy, and makes it superfluous */
+    begin(6);
+    net_cfg_t none = { .delay_ms = 20, .seed = 1 };
+    k->used = 1; k->answer = HUGE_VAL; k->oldest = 1; k->sent = 5; k->next = 2; k->answers = 1;
+    k->a[0].at = 1100; k->a[0].next = 1;
+    net_answer(&q, &none, k, 1000);
+    CHECK(k->answers == 1 && k->a[0].at == 1020 && k->a[0].next == 2, "%d waiting, the first at %g", k->answers, k->a[0].at);
+    /* the lone loss comes once per period, to a packet that would have got through */
+    net_cfg_t once = { .delay_ms = 60, .seed = 1, .lone_ms = 5000 };
+    begin(7);
+    for (int i = 0; i < 340; i++) { until(&once, 1000 + 60 * i - 1); send1(&once, 1000 + 60 * i, 5, i, NET_TERSE); }
+    CHECK(q.packets_lost == 5, "20.4 s: 5 lone losses, not %u", q.packets_lost);
+}
+
+static net_link_t *busy(void)
+{
+    begin(1);
+    net_link_t *k = &q.link[0];
+    k->used = 1; k->answer = HUGE_VAL; k->oldest = 1; k->sent = 5; k->next = 4;
+    return k;
+}
+
+static void test_crossing(void)
+{
+    net_cfg_t one = { .delay_ms = 60, .seed = 1, .copies = 1, .copy_ms = 50 }, plain = { .delay_ms = 20, .seed = 1 };
+    double last = 7;
+    int first = NET_LONE;
+    busy();
+    CHECK(net_cross(&q, &one, 1000, &last, &first) == 1110 && last == 7, "a copy doesn't hold up what comes after its packet: %g", last);
+    last = 5000; first = NET_LONE;
+    CHECK(net_cross(&q, &one, 1000, &last, &first) == 5000, "nor does it overtake what left before");
+    net_cfg_t all = { .delay_ms = 60, .seed = 1, .loss_pct = 100, .lone_ms = 5000 };
+    net_link_t *k = busy();
+    k->p[1] = (net_packet_t){ .sent = 1000, .arrives = HUGE_VAL };
+    net_fly(&q, &all, k, 1, 1000);
+    CHECK(k->next_lone == 0 && q.packets_lost == 1, "a packet lost anyway doesn't use up the lone loss");
+    k = busy();
+    k->answers = 2; k->a[0].at = 1100; k->a[1].at = 1110;
+    net_answer(&q, &plain, k, 1000);
+    CHECK(k->answers == 1 && k->a[0].next == 4, "every later one that says less goes: %d left", k->answers);
+    k = busy();
+    k->answers = 1; k->a[0].at = 1020; k->a[0].next = 3;
+    net_answer(&q, &plain, k, 1000);
+    CHECK(k->answers == 2, "one that arrives at the same time stays");
+    k = busy();
+    k->answers = NET_ANSWERS;
+    for (int i = 0; i < NET_ANSWERS; i++) k->a[i].at = i;
+    net_answer(&q, &plain, k, 1000);
+    CHECK(k->answers == NET_ANSWERS && k->answer == 1000 + NET_OWN_MS, "no room: later");
+}
+
+static void test_short_pauses(void)
+{
+    /* seen through the relay at 60 ms: 436, 430, 860, 1008, 1007 with 1000; 432 each with 100; 435, 432, 868, 1300, 5008 stock */
+    static const double want[3][6] = { { 430, 430, 860, 1000, 1000, 1000 }, { 430, 430, 430, 430, 430, 430 }, { 430, 430, 860, 1290, 5000, 5000 } };
+    static const double max[3] = { 1000, 100, 5000 };
+    for (int m = 0; m < 3; m++)
+        for (int k = 0; k < 6; k++) CHECK(net_pause(430, k, max[m]) == want[m][k], "max %g, pause %d: %g", max[m], k, net_pause(430, k, max[m]));
+    CHECK(net_pause(6000, 0, 1000) == NET_PAUSE_MAX_MS && net_pause(1500, 3, 1000) == 1500, "a first pause longer than the limit");
+    CHECK(net_pause(6000, 2, 5000) == NET_PAUSE_MAX_MS && net_pause(6000, 2, 1000) == NET_PAUSE_MAX_MS, "never more than 5 s");
+    /* a 5 s blackout: the first heartbeat after it comes within a pause, not up to 5 s later */
+    for (int on = 0; on < 2; on++) {
+        net_cfg_t c = { .delay_ms = 60, .seed = 1, .blackout_every_ms = 10000, .blackout_ms = 5000, .pause_max_ms = on ? 1000 : 0 };
+        begin(1);
+        for (int i = 0; i < 250; i++) { until(&c, 1000 + 60 * i - 1); send1(&c, 1000 + 60 * i, 5, i, NET_NORM); }
+        until(&c, 30000);
+        double first = 1e9;
+        for (int i = 0; i < gots; i++) if (got[i].at > 11200 && got[i].at < first) first = got[i].at;
+        CHECK(on ? first >= 16000 && first < 17100 : first > 18000 && first < 21100, "link_fix %d: back at %g", on, first);
+    }
+}
+
 int main(void)
 {
+    test_link_fix();
+    test_crossing();
+    test_short_pauses();
     test_outage_edges();
     test_outage_config();
     test_burst();

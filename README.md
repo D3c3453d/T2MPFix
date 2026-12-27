@@ -2,9 +2,9 @@
 
 Four separate fixes for Thief II multiplayer, each with its own switch in `T2MPFix.ini`:
 
-1. **Smooth remote players** (`send_fix` + `recv_fix`): the other players' avatars no longer show up in
+1. **Smooth remote players** (`send_fix` + `recv_fix` + `link_fix`): the other players' avatars no longer show up in
    the wrong place (lagging behind, sticking on door frames and stairs, walking through walls, floating,
-   vanishing).
+   vanishing), nor stop for half a second or more whenever the connection loses a packet.
 2. **Stock steering bug** (`steer_fix`): players that fix 1 doesn't cover (those without T2MPFix) no longer
    drift several units behind, caused by an uninitialized read in the engine's steering code.
 3. **Player limit** (`max_players`): up to 8 players can play (DirectPlay's limit) without anyone being dropped;
@@ -37,7 +37,7 @@ Each fix is its own module (`mod/src/fix_*.c`) with its own key in `T2MPFix.ini`
 whose engine code doesn't match, hooks nothing and leaves that part of the game stock; the others are not
 affected.
 
-### 1. Smooth remote players: `send_fix` and `recv_fix`
+### 1. Smooth remote players: `send_fix`, `recv_fix` and `link_fix`
 
 The stock engine sends a player's position only when the receiver's dead-reckoned guess is 4+ units
 off, moves the remote avatar as a local physics body chasing that guess (colliding with the world on
@@ -50,7 +50,18 @@ the way), and only snaps it into place when it is 12 units off. The fix has two 
 | `send_interval_ms` | 50 | sending | Send interval while moving (receivers also use it as the expected gap) |
 | `delay_min_ms` / `delay_max_ms` | 60 / 300 | receiving | Bounds for the display delay (it adapts to your connection's jitter) |
 
-The halves can be switched independently, but only work together. `recv_fix` only interpolates a player
+The third part keeps lost packets from stopping everything. The game's transport (DirectPlay) sends nothing new behind a
+lost packet until its own timer repeats it: ~200 ms + 6 × the one-way delay, 0.5 s on a 120 ms ping, and the avatar stands still.
+
+| Key | Default | Half | What it does |
+|---|---|---|---|
+| `link_fix` | 1 | sending (`fix_link.c`) | Send each small DirectPlay packet again 20, 60 and 120 ms later, as an exact copy (the receiver drops what it already has, so it needs no mod). Also keep DirectPlay's pauses between repeats at 1 s at most (stock: up to 5 s), so the game goes on soon after an outage. Costs ~4 kB/s more upload per other player |
+| `link_copies` / `link_copy_ms` | 3 / 20 | sending | How many copies (0–3), and when the first one goes |
+
+Measured on the real transport, a walking player seen by another: at 60 ± 30 ms one way and 2 % loss the avatar stood still for 8–12 % of the
+time without `link_fix` and about 0.1 % with it; at 150 ± 75 ms and 10 % loss, 48 % and 0.3–1 %.
+
+The first two halves can be switched independently, but only work together. `recv_fix` only interpolates a player
 whose send rate proves they run `send_fix` (counted from the heartbeats' sequence numbers, so lost packets don't
 hide it; about half a second of sending is enough, standing on a moving lift included); anyone else keeps the stock
 steering (see fix 2). A sender below about 23 frames per second sends too slowly to be told apart from stock and
@@ -89,15 +100,16 @@ turn `recv_fix` off. Such a player's path deviation: p95 7.1 / max 14.9 units wi
 ## Turning a fix off
 
 If a NewDark update ever fixes one of these problems itself, set that key to 0 (for the avatar fix,
-everyone sets `send_fix=0` and `recv_fix=0`). `T2MPFix.log` lists each fix on startup:
+everyone sets `send_fix=0`, `recv_fix=0` and `link_fix=0`). `T2MPFix.log` lists each fix on startup:
 
 ```
 send_fix: on
 recv_fix: off in T2MPFix.ini
 steer_fix: on
+link_fix: on
 max_players: on
 damage_fix: on
-active: send_fix steer_fix max_players damage_fix
+active: send_fix steer_fix link_fix max_players damage_fix
 ```
 
 With all of them off it hooks nothing and is a plain `dinput.dll` pass-through. Note that a new NewDark exe
@@ -194,7 +206,7 @@ check it and publish it.
 - `make -C mod test`: unit tests for the interpolation, the damage rule, the hook selection (and what a DLL detach
   means for the hooks), `send_fix`'s
   decision with the lift speed, `recv_fix`'s sender classification on simulated streams (frame rates, loss,
-  jitter, lifts, stock senders, sequence wrap and restarts), the schedule of the QA network simulator, and a hook that fails to enable (host gcc).
+  jitter, lifts, stock senders, sequence wrap and restarts), the schedule of the QA network simulator, `link_fix`'s copies, and a hook that fails to enable (host gcc).
 - `python3 -I tools/qa/test_analyze.py`: self-test of the analyzer (path deviation, freeze, sink/float offset, lag,
   rest error, mark windows, heartbeat matching and ghost choice, on lifts the lift desync between the machines
   and the avatar's error in the lift's frame, and the avatar's heading error and heartbeat-mode mismatch: crouch,
@@ -243,6 +255,8 @@ check it and publish it.
 | `mod/src/send_rule.h` | when `send_fix` forces a heartbeat, and the lift speed (no engine dependencies, unit tested) |
 | `mod/src/sender_class.h` | `recv_fix`'s sender classification from the heartbeat sequence numbers (no engine dependencies, unit tested) |
 | `mod/src/fix_recv.c` | fix 1, receiving half (`recv_fix`): interpolated placement, a log line when a sender's class changes |
+| `mod/src/fix_link.c` | fix 1, against lost packets (`link_fix`): copies of DirectPlay's packets, short retry pauses |
+| `mod/src/resend.h` | which packets `link_fix` copies, when, and how many bytes that may cost (no engine dependencies, unit tested) |
 | `mod/src/fix_steer.c` | fix 2 (`steer_fix`): patch for the stock steering's uninitialized read |
 | `mod/src/fix_players.c` | fix 3 (`max_players`): player cap N+1 |
 | `mod/src/fix_damage.c` | fix 4 (`damage_fix`): damage filter hook |

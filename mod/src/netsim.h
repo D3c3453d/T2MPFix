@@ -11,7 +11,9 @@
  *  - loss hits packets and acknowledgements. A lost packet's unguaranteed messages are gone. Its guaranteed ones are sent
  *    again after 2.5 measured round trips + NET_RETRY_MS; if it had none, the receiver gets the word that it won't come,
  *    NET_GIVE_UP_MS later still, and answers that late. Until then all that is behind it waits at the receiver, and fills the window;
- *  - everything is delivered in the order it was sent, whichever ghost it is for.
+ *  - everything is delivered in the order it was sent, whichever ghost it is for;
+ *  - with link_fix on (fix_link.c; copies, copy_ms, pause_max_ms) each packet crosses 1 + copies times, and so do the acknowledgements
+ *    (the receiver acknowledges each copy that arrives), and the pauses between repeats stay short. The netsim takes its own game's link_fix for the senders' too (lanes.py setup sees to it).
  * It sees only heartbeats: the game's other messages, which share the real packets and window, are left out.
  * "reorder" is a stress mode that the game's transport doesn't have, labelled in the log: no link, each message on its own; loss
  * costs a guaranteed one a round trip (net_schedule()).
@@ -31,6 +33,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "resend.h"
 
 /* The messages, by handler: NET_FULL 0x552620, NET_NORM and NET_TERSE 0x552630, the rest one handler each. */
 enum { NET_FULL, NET_NORM, NET_TERSE, NET_MINI, NET_OBJ, NET_ROT, NET_AI, NET_KINDS };
@@ -50,7 +53,7 @@ enum { NET_FULL, NET_NORM, NET_TERSE, NET_MINI, NET_OBJ, NET_ROT, NET_AI, NET_KI
 #define NET_OWN_MS          250     /* a lost acknowledgement goes with the receiver's next own packet (one per ~500 ms) */
 #define NET_RETRY_MS        122     /* on top of 2.5 round trips */
 #define NET_GIVE_UP_MS      45      /* on top of that */
-#define NET_PAUSE_MAX_MS    5000
+#define NET_PAUSE_MAX_MS    5000    /* stock's; link_fix's: pause_max_ms */
 #define NET_RTT_SHARE       8       /* a new round trip counts for 1/8 */
 #define NET_PACKET_BYTES    1250    /* seen: often 16 messages in ~560 bytes, then up to 3 packets at once; at most 30 in 1280 */
 #define NET_MSG_BYTES       6       /* a message on top of its payload */
@@ -67,6 +70,7 @@ typedef struct {
     int stall_every_ms, stall_min_ms, stall_max_ms;     /* start to start; the longest is shorter than that (lanes.py) */
     int blackout_every_ms, blackout_ms;
     int lone_ms;
+    int copies, copy_ms, pause_max_ms;  /* link_fix; 0: off */
 } net_cfg_t;
 
 typedef struct {
@@ -288,31 +292,50 @@ static inline net_msg_t *net_push(net_queue_t *q) { return q->n < NET_QUEUE ? &q
 
 /* ---------- the link ---------- */
 
-/* The pause before try k + 1 of a packet whose first one was "first" long. Observed: 1, 1, 2, 3 times, then 5 s. */
-static inline double net_pause(double first, int k)
+/* The pause before try k + 1 of a packet whose first one was "first" long. Observed: 1, 1, 2, 3 times, then 5 s; with DirectPlay's
+ * dwMaxSendRetryInterval (max) lower than that, never more than it, but for the first one's length. */
+static inline double net_pause(double first, int k, double max)
 {
     static const int times[] = { 1, 1, 2, 3 };
     double p = k < 4 ? first * times[k] : NET_PAUSE_MAX_MS;
-    return p < NET_PAUSE_MAX_MS ? p : NET_PAUSE_MAX_MS;
+    return fmin(p, fmin(fmax(max, first), NET_PAUSE_MAX_MS));
+}
+
+/* A packet or an acknowledgement leaves at t, and link_fix's copies of it after it. -> when the first of them that isn't lost arrives; HUGE_VAL
+ * if all are. *last: the newest arrival of what left before; nothing overtakes that, nor a copy its packet. *first: in: LONE = lost unless it is lost anyway, SAFE = never lost; out:
+ * whether the packet itself was LOST, by its luck or as the LONE one. */
+enum { NET_LUCK, NET_LOST, NET_LONE, NET_SAFE };
+static inline double net_cross(net_queue_t *q, const net_cfg_t *c, double t, double *last, int *first)
+{
+    for (int i = 0; i <= c->copies; i++) {
+        double leaves = t + rs_after(i, c->copy_ms);
+        int lost = net_lost(q, c, leaves);
+        if (i == 0) {
+            if (lost && *first != NET_SAFE) *first = NET_LOST;
+            else if (*first != NET_LONE) *first = NET_LUCK;
+            lost = *first != NET_LUCK;
+        }
+        if (lost) continue;
+        double a = fmax(*last, leaves + fmax(0, c->delay_ms + net_jitter(q, c)));
+        if (i == 0) *last = a;
+        return a;
+    }
+    return HUGE_VAL;
 }
 
 /* The sender puts packet i on the link at t, for the first time or again. */
 static inline void net_fly(net_queue_t *q, const net_cfg_t *c, net_link_t *l, uint32_t i, double t)
 {
     net_packet_t *p = &l->p[i % NET_PACKETS];
-    int lost = net_lost(q, c, t) && (p->tries <= NET_RETRIES || net_blackout_end(q, c, t) > 0);
-    if (!p->tries && !lost && c->lone_ms > 0 && t >= l->next_lone) {
-        lost = 1;
-        l->next_lone = t + c->lone_ms;
-    }
-    if (!lost) {
-        double a = t + fmax(0, c->delay_ms + net_jitter(q, c)), end;
-        if (a < l->last_there) a = l->last_there;
+    int first = !p->tries && c->lone_ms > 0 && t >= l->next_lone ? NET_LONE
+              : p->tries > NET_RETRIES && net_blackout_end(q, c, t) <= 0 ? NET_SAFE : NET_LUCK;
+    double a = net_cross(q, c, t, &l->last_there, &first), end;
+    if (first == NET_LONE) l->next_lone = t + c->lone_ms;
+    if (first != NET_LUCK && !p->tries) q->loss[q->packets_lost++ % NET_LOSSES] = (net_loss_t){ t, l->sender, i };
+    if (a < HUGE_VAL) {
         if ((end = net_stall_end(q, c, a)) > 0) a = end;
-        l->last_there = a;
         if (a < p->arrives) p->arrives = a;
     } else if (!p->tries) {
-        q->loss[q->packets_lost++ % NET_LOSSES] = (net_loss_t){ t, l->sender, i };
         for (int k = 0; k < q->n; k++) {
             net_msg_t *m = &q->m[k];
             if (&q->link[m->link] != l || !m->packed || m->packet != i || net_guaranteed(m->kind)) continue;
@@ -321,7 +344,7 @@ static inline void net_fly(net_queue_t *q, const net_cfg_t *c, net_link_t *l, ui
         }
     }
     if (!p->tries) p->pause = 2.5 * l->rtt + NET_RETRY_MS;
-    p->retry = t + net_pause(p->pause, p->tries) + (p->tries || p->keeps ? 0 : NET_GIVE_UP_MS);
+    p->retry = t + net_pause(p->pause, p->tries, c->pause_max_ms > 0 ? c->pause_max_ms : NET_PAUSE_MAX_MS) + (p->tries || p->keeps ? 0 : NET_GIVE_UP_MS);
 }
 
 /* The sender fills new packets with what waits, as far as its window goes. */
@@ -364,11 +387,11 @@ static inline void net_land(net_queue_t *q, net_link_t *l, uint32_t i, double t)
 static inline void net_answer(net_queue_t *q, const net_cfg_t *c, net_link_t *l, double t)
 {
     int late = l->oldest != l->sent && l->p[l->oldest % NET_PACKETS].tries > NET_RETRIES;     /* 100 % loss: goes on all the same */
-    if ((net_lost(q, c, t) && !late) || l->answers == NET_ANSWERS) { l->answer = t + NET_OWN_MS; return; }
+    int first = late ? NET_SAFE : NET_LUCK;
+    double back = l->answers < NET_ANSWERS ? net_cross(q, c, t, &l->last_back, &first) : HUGE_VAL;
+    if (back == HUGE_VAL) { l->answer = t + NET_OWN_MS; return; }
     l->answer = HUGE_VAL;
-    double back = t + fmax(0, c->delay_ms + net_jitter(q, c));
-    if (back < l->last_back) back = l->last_back;
-    l->last_back = back;
+    while (l->answers && l->a[l->answers - 1].at > back) l->answers--;     /* an older one's late copy says nothing new */
     l->a[l->answers].at = back;
     l->a[l->answers].next = l->next;
     l->a[l->answers].here = 0;

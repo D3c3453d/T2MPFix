@@ -105,6 +105,9 @@ class Lanes(unittest.TestCase):
         self.assertEqual(lanes.mode_of({'send_fix': '0', 'recv_fix': '0', 'steer_fix': '0'}), 'stock')
         self.assertEqual(lanes.mode_of({'send_fix': '0', 'recv_fix': '1', 'steer_fix': '0'}), 'recv_only')
         self.assertEqual(lanes.mode_of({'send_fix': '1', 'recv_fix': '1', 'steer_fix': '0'}), 'custom')   # STEER=0
+        on = {'send_fix': '1', 'recv_fix': '1', 'steer_fix': '1'}
+        self.assertEqual([lanes.mode_of(dict(on, link_fix=v)) for v in '10'], ['fixed', 'custom'])                         # LINK=0
+        self.assertEqual([lanes.mode_of({'steer_fix': '1', 'link_fix': v}) for v in '01'], ['steer_only', 'custom'])
         self.assertEqual(lanes.mode_of({'send_fix': '1', 'recv_fix': '0', 'steer_fix': '0'}), 'send_only')
         self.assertEqual(lanes.mode_of({'send_fix': '0', 'recv_fix': '0', 'steer_fix': '1'}), 'steer_only')
         self.assertEqual(lanes.mode_of({'recv_fix': '1'}), 'recv_only')       # a missing key reads as 0
@@ -181,12 +184,12 @@ class Lanes(unittest.TestCase):
            '[ 1.1] send_fix: on\n[ 1.2] recv_fix: on\n[ 1.3] steer_fix: on\n'
            '[ 1.4] max_players: off in T2MPFix.ini (stock cap)\n'
            '[ 1.5] hook damage_filter  0x44bce0: MH_OK, trampoline 03310fe0 protect 0x40\n[ 1.6] damage_fix: on\n'
-           '[ 1.7] active: send_fix recv_fix steer_fix damage_fix\n'
+           '[ 1.7] active: send_fix recv_fix steer_fix link_fix damage_fix\n'
            '[ 1.8] hook ghost_frame    0x5516e0: MH_OK, trampoline 03310fc0 protect 0x40\n'
            + ''.join(f'[ 1.9] hook {h:14s} 0x5526f0: MH_OK, trampoline 03310f40 protect 0x40\n' for h in lanes.NET_HOOKS) +
            '[ 2.0] netsim: delay 150 ms, jitter +-75 ms, loss 10%, seed 7, in order\n'
            '[ 2.1] qa: game window 001305ee subclassed\n')
-    NET_INI = {'send_fix': '1', 'recv_fix': '1', 'steer_fix': '1', 'max_players': '0', 'damage_fix': '1',
+    NET_INI = {'send_fix': '1', 'recv_fix': '1', 'steer_fix': '1', 'link_fix': '1', 'max_players': '0', 'damage_fix': '1',
                'net_delay_ms': '150', 'net_jitter_ms': '75', 'net_loss_pct': '10', 'net_seed': '7'}
 
     def test_parse_netsim(self):
@@ -219,6 +222,18 @@ class Lanes(unittest.TestCase):
         for k in keys:
             os.environ.pop(k, None)
         os.environ.update(kv)
+
+    def test_setup_refuses_a_netsim_over_lanes_whose_link_fix_differs(self):
+        self._fake_root()
+        self._env(NETSIM='60,30,2', KEEP='0')
+        os.makedirs(f'{TMP}/client1', exist_ok=True)
+        before = open(f'{self.lane}/T2MPFix.ini').read()
+        with self.assertRaisesRegex(ValueError, 'link_fix'):
+            lanes.setup('fixed', 'host:idle', 'client1:walker:stock')
+        self.assertEqual(open(f'{self.lane}/T2MPFix.ini').read(), before)
+        lanes.setup('stock', 'host:idle', 'client1:walker')
+        self._env(NETSIM='', KEEP='0')
+        lanes.setup('fixed', 'host:idle', 'client1:walker:stock')
 
     def test_setup_bad_netsim_touches_no_lane(self):
         """1 or 2 NETSIM fields used to raise after the first lane's ini header (that lane without netsim, the
@@ -290,7 +305,7 @@ class Lanes(unittest.TestCase):
         self.assertEqual(lanes.log_problems(log.replace('in order', 'REORDERED (stress)'), stress), [])
         no_net = {k: v for k, v in ini.items() if not k.startswith('net_')}
         self.assertTrue(lanes.log_problems(log, no_net))                      # netsim the ini didn't ask for
-        stock = {'send_fix': '0', 'recv_fix': '0', 'steer_fix': '0', 'max_players': '0', 'damage_fix': '1'}
+        stock = {'send_fix': '0', 'recv_fix': '0', 'steer_fix': '0', 'link_fix': '0', 'max_players': '0', 'damage_fix': '1'}
         self.assertEqual(lanes.log_problems('[ 1] active: damage_fix\n[ 2] x subclassed\n', stock), [])
         self.assertEqual(lanes.log_problems('[ 1] active: none (stock game)\n[ 2] x subclassed\n',
                                             dict(stock, damage_fix='0')), [])
@@ -503,7 +518,7 @@ class Lanes(unittest.TestCase):
         self.assertEqual(lanes.parse_netsim(net), (20, 5, 0, 7))
         clean = ini('client1', '60,30,2@client1=0,0,0', NET_REORDER='1')
         self.assertFalse(lanes.net_asked(clean))                                          # one lane's way clean
-        self.assertEqual(lanes.log_problems('[ 1] active: damage_fix recv_fix send_fix steer_fix\n[ 2] subclassed\n', clean), [])
+        self.assertEqual(lanes.log_problems('[ 1] active: damage_fix link_fix recv_fix send_fix steer_fix\n[ 2] subclassed\n', clean), [])
         self.assertEqual(lanes.parse_netsim('0,0,0@host=1,0,0', '1'), (0, 0, 0, 1))
         for bad in ('60,30,2@', '60,30,2@host', '60,30,2@host=1,2', '60,30,2@client9=1,2,3', '60,30,2@client10=1,2,3', '60,30,2@dromed=1,2,3',
                     '60,30,2@host=1,2,3@host=1,2,3', '@host=1,2,3', '60,30,2@hostx=1,2,3'):
@@ -524,18 +539,22 @@ class Lanes(unittest.TestCase):
 
     def test_expected_ini(self):
         _, _, text = lanes.expected_ini('fixed', 'host:idle', {})
-        self.assertIn('send_fix=1\nrecv_fix=1\nsteer_fix=1\n', text)
+        self.assertIn('send_fix=1\nrecv_fix=1\nsteer_fix=1\nlink_fix=1\n', text)
+        self.assertIn('link_fix=0\n', lanes.expected_ini('fixed', 'host:idle', {'LINK': '0'})[2])
+        self.assertIn('link_fix=1\n', lanes.expected_ini('stock', 'host:idle', {'LINK': '1'})[2])
+        for mode in ('stock', 'send_only', 'recv_only', 'steer_only'):
+            self.assertIn('link_fix=0\n', lanes.expected_ini(mode, 'host:idle', {})[2])
         self.assertNotIn('net_', text)
         self.assertIn('steer_fix=0\n', lanes.expected_ini('fixed', 'host:idle', {'STEER': '0'})[2])
         lane, bot, text = lanes.expected_ini('fixed', 'client1:walker:stock', {})      # the mixed run's mover
         self.assertEqual((lane, bot), ('client1', 'walker'))
-        self.assertIn('send_fix=0\nrecv_fix=0\nsteer_fix=0\n', text)
+        self.assertIn('send_fix=0\nrecv_fix=0\nsteer_fix=0\nlink_fix=0\n', text)
         self.assertIn('bot=bot_client1.txt\n', text)
         self.assertIn('net_delay_ms=0\nnet_jitter_ms=0\nnet_loss_pct=5\nnet_seed=1\n',
                       lanes.expected_ini('fixed', 'host:idle', {'NETSIM': '0,0,5'})[2])
         self.assertIn('max_players=8\ndamage_fix=0\n', lanes.expected_ini('stock', 'host:idle', {'MAXP': '8', 'DAMAGE': '0'})[2])
         for lb, env in (('host:idle:stock:x', {}), ('host:', {}), ('host:idle', {'STEER': 'abc'}),
-                        ('host:idle', {'MAXP': '65'}), ('host:idle', {'DAMAGE': '2'}), ('host:idle', {'NETSIM': '1,2'})):
+                        ('host:idle', {'MAXP': '65'}), ('host:idle', {'LINK': '2'}), ('host:idle', {'DAMAGE': '2'}), ('host:idle', {'NETSIM': '1,2'})):
             with self.assertRaises(ValueError, msg=(lb, env)):
                 lanes.expected_ini('fixed', lb, env)
         with self.assertRaises(KeyError):
@@ -564,7 +583,7 @@ class Lanes(unittest.TestCase):
         shutil.rmtree(c1, ignore_errors=True)
         write(f'{c1}/cam_mod.ini', ';comment\r\n')
         lanes.setup('fixed', 'host:idle', 'client1:walker:stock')
-        good_host = '[ 1] active: send_fix recv_fix steer_fix damage_fix\n[ 2] x subclassed\n'
+        good_host = '[ 1] active: send_fix recv_fix steer_fix link_fix damage_fix\n[ 2] x subclassed\n'
         good_c1 = '[ 1] active: damage_fix\n[ 2] x subclassed\n'
         write(f'{self.lane}/T2MPFix.log', good_host)
         write(f'{c1}/T2MPFix.log', good_c1)

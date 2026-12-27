@@ -1,7 +1,7 @@
 """Drive Thief2MP test lanes on the Windows desktop from WSL.
 
   python3 -I lanes.py setup <stock|fixed> host:idle client1:walker   copy DLL, ini, bots; clear telemetry
-                                                                     (env MAXP=max_players, DAMAGE=damage_fix, STEER=steer_fix, NETSIM, NET_REORDER,
+                                                                     (env MAXP=max_players, DAMAGE=damage_fix, STEER=steer_fix, LINK=link_fix, NETSIM, NET_REORDER,
                                                                       FM=<name>: install that FM and start it, see fm_config)
   python3 -I lanes.py launch host client1                            start the games, place windows
   python3 -I lanes.py qa <lane> "<cmd>; <cmd>; ..."                  queue QA commands (see mod/src/qa.c)
@@ -37,7 +37,7 @@ except OSError:                            # not WSL (the offline tests in CI): 
     WIN_TEST = ''
 INTEROP_DIR = '/run/WSL'   # WSL's sockets, <pid>_interop
 PLACE = {'host': (0, 0), 'client1': (1020, 0), 'client2': (0, 640), 'client3': (1020, 640)}
-MODES = {'stock': (0, 0, 0), 'fixed': (1, 1, 1), 'send_only': (1, 0, 0), 'recv_only': (0, 1, 0), 'steer_only': (0, 0, 1)}  # send, recv, steer
+MODES = {'stock': (0, 0, 0), 'fixed': (1, 1, 1), 'send_only': (1, 0, 0), 'recv_only': (0, 1, 0), 'steer_only': (0, 0, 1)}  # send, recv, steer; link_fix: on in fixed alone
 
 
 def ps(script, *args):
@@ -136,9 +136,11 @@ def read_ini_text(text):
 
 
 def mode_of(ini):
-    """The setup mode whose send/recv/steer flags the ini holds; 'custom' for another mix (e.g. STEER=0 on fixed)."""
+    """The setup mode whose send/recv/steer/link flags the ini holds (link_fix: if it names it, older ones don't); 'custom' for another
+    mix (e.g. STEER=0 on fixed)."""
     flags = tuple(int(ini.get(k, '0') or 0) for k in ('send_fix', 'recv_fix', 'steer_fix'))
-    return next((m for m, f in MODES.items() if f == flags), 'custom')
+    mode = next((m for m, f in MODES.items() if f == flags), 'custom')
+    return mode if int(ini.get('link_fix', mode == 'fixed') or 0) == (mode == 'fixed') else 'custom'
 
 
 def fm_active(d):
@@ -328,19 +330,20 @@ def lane_seed(seed, lane):
 
 
 def expected_ini(mode, lane_bot, env=None):
-    """(lane, bot, ini text) that setup writes for one "lane:bot[:mode]" with the env's STEER, MAXP, DAMAGE, NETSIM,
-    NET_REORDER. Raises KeyError for an unknown mode, ValueError for a bad NETSIM, NET_REORDER, STEER (0|1), DAMAGE (0|1), MAXP (0..64) or
-    lane:bot."""
+    """(lane, bot, ini text) that setup writes for one "lane:bot[:mode]" with the env's STEER, LINK, MAXP, DAMAGE, NETSIM,
+    NET_REORDER. Raises KeyError for an unknown mode, ValueError for a bad NETSIM, NET_REORDER, STEER (0|1), LINK (0|1), DAMAGE (0|1), MAXP (0..64)
+    or lane:bot."""
     env = os.environ if env is None else env
     lane, bot, *lm = lane_bot.split(':')
     if not lane or not bot or len(lm) > 1:
         raise ValueError(f'{lane_bot!r}: want lane:bot[:mode]')
-    for k, ok in (('STEER', ('0', '1')), ('DAMAGE', ('0', '1')), ('MAXP', tuple(str(i) for i in range(65)))):
+    for k, ok in (('STEER', ('0', '1')), ('LINK', ('0', '1')), ('DAMAGE', ('0', '1')), ('MAXP', tuple(str(i) for i in range(65)))):
         if k in env and env[k] not in ok:
             raise ValueError(f'{k}={env[k]!r}: want one of {ok[0]}..{ok[-1]}')
-    sf, rf, st = MODES[lm[0] if lm else mode]
+    mode = lm[0] if lm else mode
+    sf, rf, st = MODES[mode]
     st = env.get('STEER', st)
-    text = (f'[T2MPFix]\nsend_fix={sf}\nrecv_fix={rf}\nsteer_fix={st}\ntelemetry=1\nmax_players={env.get("MAXP", "0")}\n'
+    text = (f'[T2MPFix]\nsend_fix={sf}\nrecv_fix={rf}\nsteer_fix={st}\nlink_fix={env.get("LINK", int(mode == "fixed"))}\ntelemetry=1\nmax_players={env.get("MAXP", "0")}\n'
             f'damage_fix={env.get("DAMAGE", "1")}\n[qa]\nenable=1\nbot=bot_{lane}.txt\n')
     if parse_netsim(env.get('NETSIM'), env.get('NET_REORDER')):
         links = parse_links(env['NETSIM'])
@@ -362,6 +365,9 @@ def setup(mode, *lane_bots):
             raise ValueError(f'no lane folder {TEST}/{lane}')
         if not os.path.isfile(f'{ROOT}/tools/qa/bots/{bot}.txt'):
             raise ValueError(f'no bot tools/qa/bots/{bot}.txt')
+    inis = [read_ini_text(text) for _, _, text in plan]
+    if any(map(link_on, inis)) and len({ini['link_fix'] for ini in inis}) > 1:
+        raise ValueError('NETSIM with link_fix on in some lanes only: the netsim takes its own lane\'s for the senders\' (netsim.h)')
     for tool in ('place.ps1', 'shot.ps1', 'input.ps1', 'unfocus.ps1'):
         shutil.copy(f'{ROOT}/tools/win/{tool}', f'{TEST}/{tool}')
     for lane, bot, ini in plan:
@@ -385,7 +391,7 @@ def setup(mode, *lane_bots):
 
 NET_HOOKS = ('hb_full', 'hb_norm', 'hb_mini', 'hb_obj', 'hb_rot', 'hb_ai', 'remote_remove',
              'ghost_owner')   # main.c netsim_init
-FIX_KEYS = ('send_fix', 'recv_fix', 'steer_fix', 'max_players', 'damage_fix')   # the DLL's fix names = their ini keys
+FIX_KEYS = ('send_fix', 'recv_fix', 'steer_fix', 'link_fix', 'max_players', 'damage_fix')   # the DLL's fix names = their ini keys
 
 
 def log_problems(log, ini):

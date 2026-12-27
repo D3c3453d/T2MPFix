@@ -2,6 +2,7 @@
  *   send_fix     send your position every 50 ms while moving   (fix_send.c)  } smooth remote players
  *   recv_fix     show other players on their interpolated path   (fix_recv.c)  }
  *   steer_fix    stock steering without its uninitialized read   (fix_steer.c)  players not interpolated
+ *   link_fix     a lost packet doesn't stop everyone's movement   (fix_link.c)
  *   max_players  player cap N+1, so N players can join           (fix_players.c)
  *   damage_fix   local-only hazards (e.g. lava) hurt again       (fix_damage.c)
  * A fix that is off (or whose engine code doesn't match) installs nothing and leaves the engine stock.
@@ -16,7 +17,13 @@ typedef struct {
     void (*exit)(void);                   /* optional: log own counters */
 } fix_t;
 
-extern const fix_t fix_send, fix_recv, fix_steer, fix_players, fix_damage;
+extern const fix_t fix_send, fix_recv, fix_steer, fix_link, fix_players, fix_damage;
+
+/* fix_link.c, for the QA commands */
+struct IDirectPlay8Peer;
+struct IDirectPlay8Peer *dplay_peer(void);      /* NULL until a session is hosted or joined */
+void link_copies(int n, int ms);                /* instead of the ini's (link_fix on) */
+int link_model(int *copies, int *copy_ms);      /* for the netsim: -> the longest retry pause in ms; 0 = link_fix is off */
 
 /* Extension points in main.c's ghost hooks. NULL = stock. send_fix and recv_fix set them; main.c owns
  * the hooks because QA needs the send decision (local player) with every fix off too. */

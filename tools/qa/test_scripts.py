@@ -150,7 +150,7 @@ class Scripts(unittest.TestCase):
         if os.path.exists(self.calls):
             os.remove(self.calls)
         e = {k: v for k, v in os.environ.items() if k not in ('SKIP_LAVA', 'SKIP_OFFLINE', 'MODE', 'NETSIM', 'NET_REORDER', 'BOT', 'MOVER',
-                                                              'STEER', 'ZONES', 'MAXP', 'TESTMAP_MUTANT', 'T2_WORKSPACE')}
+                                                              'STEER', 'LINK', 'ZONES', 'MAXP', 'TESTMAP_MUTANT', 'T2_WORKSPACE')}
         e.update(T2_TEST_DIR=self.lanes, CALLS=self.calls, FAIL=fail, PATH=f'{self.ws}/bin:{os.environ["PATH"]}', **env)
         r = subprocess.run(['bash', f'{self.qa}/{script}', *args], env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                            timeout=60)

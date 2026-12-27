@@ -7,7 +7,7 @@
 # that reorders messages; the folders get _reorder too), T2_WORKSPACE (default two levels above
 # the repo).
 # Before any game run: the modes are known, the FM matches its SHA256SUMS and the spec (gen.py --check, zones.json),
-# the desktop is unlocked. The game runs ignore the caller's FM, FM_DIR, DAMAGE, MAXP and STEER (as testmap.sh),
+# the desktop is unlocked. The game runs ignore the caller's FM, FM_DIR, DAMAGE, MAXP, STEER and LINK (as testmap.sh),
 # install the built FM and check its hash and the mode in both lanes, and after launch what ran (lanes.py check_ran:
 # ini, DLL hash, the log's active fixes, hooks and netsim). Each run ends with a normal quit (client1, host:
 # quit.txt), so the logs have exit lines (and a net run's "netsim delayed" > 0).
@@ -48,7 +48,7 @@ ok=$?; rm -rf "$tmp"
 [ $ok = 0 ] || { echo "FAIL zones.json does not match spec.py (rebuild: tools/testmap/build.sh)"; exit 1; }
 python3 -I lanes.py check_unlocked || exit 1
 
-clean_env() { env -u FM -u FM_DIR -u DAMAGE -u MAXP -u STEER -u NETSIM -u NET_REORDER "$@"; }
+clean_env() { env -u FM -u FM_DIR -u DAMAGE -u MAXP -u STEER -u LINK -u NETSIM -u NET_REORDER "$@"; }
 run_env() {   # a game run: only the caller's NETSIM and NET_REORDER get through
   clean_env ${net:+NETSIM=$net} ${reorder:+NET_REORDER=1} "$@"
 }

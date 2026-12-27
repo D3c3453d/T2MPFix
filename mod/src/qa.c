@@ -6,22 +6,26 @@
  *   wait <ms>      pause the queue
  *   place x y z    put the local player there, keeping its facing (no "does it fit" check)
  *   port n         host or join on UDP port n instead of 5198 (before the lobby; tools/qa/relay.py: the relay sits on 5198's place)
+ *   caps [r i d]   log DirectPlay's send settings; first set dwNumSendRetries r, dwMaxSendRetryInterval i (ms), dwDropThresholdRate d (%)
+ *   copies n ms    link_fix: n copies of each packet, ms apart (0: none), instead of the ini's
+ *   conn           log each player's connection as DirectPlay sees it
  *   restore        un-minimize the game window without activating it
  *   status         write qa_status.txt
  * Mouse input is injected at the engine's mouse event queue (FUN_00689480, the Looking Glass
  * mouse event {short x, short y, u8 type, u32 time, u8 buttons}), because input posted from
  * outside the process is not reliable for a background window. */
 #include <windows.h>
+#include <dplay8.h>
 #include <stdio.h>
 #include <string.h>
 #include "MinHook.h"
 #include "hook_enable.h"
 #include "engine.h"
 #include "common.h"
+#include "fixes.h"
 
 #define A_MOUSE_EVENT   0x689480   /* void (u32 xy, u32 type|time<<8, u32 time>>24|buttons<<8, u32) */
 #define A_MOUSE_TIMEFN  0x86be28   /* u32 (*)(void): the mouse library's millisecond clock */
-#define A_NET           0xac57b8   /* the DirectPlay object (set in its constructor, 0x683460) */
 #define NET_PORT        0x78       /* u16, 5198: the port hosted on, and the one joined (0x684440, L"port") */
 #define ME_MOTION 1
 #define ME_LDOWN  2
@@ -70,6 +74,41 @@ static void write_status(void)
     fclose(f);
 }
 
+static void caps(const char *args)
+{
+    struct IDirectPlay8Peer *p = dplay_peer();
+    if (!p) { logf_("qa: caps: no DirectPlay object"); return; }
+    DPN_CAPS_EX c = { .dwSize = sizeof c };
+    HRESULT got = p->lpVtbl->GetCaps(p, (DPN_CAPS *)&c, 0), set = 0;
+    DWORD r, i, d;
+    if (got == 0 && sscanf(args, "%lu %lu %lu", &r, &i, &d) == 3) {
+        c.dwDropThresholdRate = d;
+        c.dwNumSendRetries = r;
+        c.dwMaxSendRetryInterval = i;
+        set = p->lpVtbl->SetCaps(p, (DPN_CAPS *)&c, 0);
+        got = p->lpVtbl->GetCaps(p, (DPN_CAPS *)&c, 0);
+    }
+    logf_("qa: caps: get %#lx set %#lx; connect %lu ms x %lu, keep-alive %lu ms, retries %lu, interval %lu ms, drop %lu %%, throttle %lu %%",
+          got, set, c.dwConnectTimeout, c.dwConnectRetries, c.dwTimeoutUntilKeepAlive, c.dwNumSendRetries, c.dwMaxSendRetryInterval,
+          c.dwDropThresholdRate, c.dwThrottleRate);
+}
+
+static void conn(void)
+{
+    struct IDirectPlay8Peer *p = dplay_peer();
+    DPNID id[16];
+    DWORD n = 16;
+    HRESULT r = p ? p->lpVtbl->EnumPlayersAndGroups(p, id, &n, DPNENUM_PLAYERS) : -1;
+    if (r != 0) { logf_("qa: conn: %#lx", r); return; }
+    for (DWORD i = 0; i < n; i++) {
+        DPN_CONNECTION_INFO c = { .dwSize = sizeof c };
+        if (p->lpVtbl->GetConnectionInfo(p, id[i], &c, 0) != 0) continue;      /* ourselves */
+        logf_("qa: conn: player %#lx: round trip %lu ms, throughput %lu (peak %lu) B/s, sent %lu + %lu packets, retried %lu, dropped %lu",
+              id[i], c.dwRoundTripLatencyMS, c.dwThroughputBPS, c.dwPeakThroughputBPS, c.dwPacketsSentGuaranteed,
+              c.dwPacketsSentNonGuaranteed, c.dwPacketsRetried, c.dwPacketsDropped);
+    }
+}
+
 static void run(const char *c)
 {
     int x, y, ms;
@@ -100,6 +139,12 @@ static void run(const char *c)
         FLD(net, NET_PORT, uint16_t) = (uint16_t)x;
     } else if (strncmp(c, "cmd ", 4) == 0) {
         run_verb(c + 4);
+    } else if (strncmp(c, "caps", 4) == 0) {
+        caps(c + 4);
+    } else if (sscanf(c, "copies %d %d", &x, &y) == 2) {
+        link_copies(x, y);
+    } else if (strcmp(c, "conn") == 0) {
+        conn();
     } else if (strcmp(c, "restore") == 0) {
         if (!game_wnd) EnumWindows(find_wnd, (LPARAM)&game_wnd);
         if (game_wnd && IsIconic(game_wnd)) ShowWindow(game_wnd, SW_SHOWNOACTIVATE);
