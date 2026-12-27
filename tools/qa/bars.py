@@ -126,7 +126,8 @@ BARS = {
         ('speed_err_p95', '<', 5.5, 'healthy 4.49-4.85: the jitter of the receive times'),
         ('lag_ms_p95', '<', 700, 'healthy 419-437'),
         ('hb_gap_moving_max_ms', '<', 800, 'healthy 227-416, once 661; two round trips: ~730'),
-        ('heartbeats_per_s', '>=', 8, 'healthy 11.5-11.7 (16.6 sent, 10 % lost, the rest of the gap: two in one frame)'),
+        ('heartbeats_per_s', '>=', 4.5, 'healthy 5.3-6.2, also on the real transport (all 16.4 sent arrive, but ~6.5 packets/s carry them and a '
+                                        'packet counts once); without link_fix 2.4 (>= 8 until item 9f: from a gentler netsim)'),
         ('facing_err_max', '<', 15, 'healthy 4.9-9.3 deg'),
         ('mode_lag_ms_max', '<', 1000, 'healthy 235-551, once 797; two round trips: 150 + 75 + 2 x 300 + ~40 ms = 865')]),
     'send_only': merged(COMMON, LOCAL_MODE, SEND_FIX, [

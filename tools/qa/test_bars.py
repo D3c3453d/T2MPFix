@@ -184,7 +184,7 @@ BAD = {
     'fixed_net150': _COMMON_BAD | _FIXED_BAD | _SEND_FIX_BAD | _NET_BAD | {
         'path_dev_max': [0.5], 'path_dev_max_no_jump': [0.5], 'path_dev_p95': [0.05], 'frames_off_path_gt1': [1], 'moving_fallback': [1], 'freeze_max_ms': [500],
         'frozen_moving_pct': [3], 'moving_held': [61], 'extrap_gap_max': [12], 'extrap_short_gap': [3], 'speed_err_p95': [5.5],
-        'lag_ms_p95': [700], 'hb_gap_moving_max_ms': [800], 'heartbeats_per_s': [7.99], 'facing_err_max': [15],
+        'lag_ms_p95': [700], 'hb_gap_moving_max_ms': [800], 'heartbeats_per_s': [4.49], 'facing_err_max': [15],
         'mode_lag_ms_max': [1000]},
     'send_only': _COMMON_BAD | _MODE_BAD | _SEND_FIX_BAD | {'heartbeats_per_s': [9.99], 'fixed_frames': [1]},
     'recv_only': _COMMON_BAD | _MODE_BAD | _STOCK_RATE_BAD | {'fixed_frames': [1]},
