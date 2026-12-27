@@ -224,18 +224,21 @@ def keep_evidence(lane):
 
 
 OUTAGE_MAX = 30000   # ms: analyze.py takes a delivery 60 s after the send for another message's (NET_LATE)
+NET_PAUSE_MAX = 5000  # ms: the longest pause between two repeats (netsim.h)
 NET_BASE = ('net_delay_ms', 'net_jitter_ms', 'net_loss_pct', 'net_seed')
 NET_OUTAGES = {   # NETSIM's /<name>=a:b:c -> the DLL's ini keys (netsim.h net_cfg_t)
     'burst': ('net_burst_good_ms', 'net_burst_bad_ms', 'net_burst_loss_pct'),
     'stall': ('net_stall_every_ms', 'net_stall_min_ms', 'net_stall_max_ms'),
-    'blackout': ('net_blackout_every_ms', 'net_blackout_ms')}
+    'blackout': ('net_blackout_every_ms', 'net_blackout_ms'),
+    'lone': ('net_lone_ms',)}
 
 
 def parse_link(text):
     """One link of NETSIM, "delay_ms,jitter_ms,loss_pct[,seed][/burst=GOOD:BAD:LOSS][/stall=EVERY:MIN:MAX]
-    [/blackout=EVERY:LENGTH]" (ms; loss in %), -> {ini key: int}, the outages' keys only when asked for:
+    [/blackout=EVERY:LENGTH][/lone=EVERY]" (ms; loss in %), -> {ini key: int}, the outages' keys only when asked for:
     burst: spells of LOSS % for BAD ms on average, every GOOD ms on average; stall: every EVERY ms nothing is delivered for
-    MIN..MAX ms, then all at once; blackout: every EVERY ms nothing sent for LENGTH ms arrives (netsim.h). ValueError if bad."""
+    MIN..MAX ms, then all at once; blackout: every EVERY ms nothing sent for LENGTH ms arrives; lone: every EVERY ms one
+    packet is lost, as relay.py's lone= (netsim.h). ValueError if bad."""
     base, *outages = text.split('/')
     v = base.split(',')
     if len(v) not in (3, 4) or not all(re.fullmatch(r'\d{1,10}', x) for x in v):
@@ -248,13 +251,13 @@ def parse_link(text):
         name, _, vals = o.partition('=')
         keys, vals = NET_OUTAGES.get(name), vals.split(':')
         if not keys or keys[0] in link or len(vals) != len(keys) or not all(re.fullmatch(r'\d{1,7}', x) for x in vals):
-            raise ValueError(f'NETSIM link {text!r}: want /burst=GOOD:BAD:LOSS, /stall=EVERY:MIN:MAX, /blackout=EVERY:LENGTH, each once')
+            raise ValueError(f'NETSIM link {text!r}: want /burst=GOOD:BAD:LOSS, /stall=EVERY:MIN:MAX, /blackout=EVERY:LENGTH, /lone=EVERY, each once')
         vals = list(map(int, vals))
-        if not (vals[0] > 0 and vals[1] > 0 and (name != 'burst' or 0 < vals[2] <= 100)
+        if not (min(vals[:2]) > 0 and (name != 'burst' or 0 < vals[2] <= 100)
                 and (name != 'stall' or vals[1] <= vals[2] < vals[0] and vals[2] <= OUTAGE_MAX)
-                and (name != 'blackout' or vals[1] <= OUTAGE_MAX and vals[0] - vals[1] >= max(1, 2 * d))):
-            raise ValueError(f'NETSIM link {text!r}: /{o}: lengths > 0, LOSS 1..100, MIN <= MAX < EVERY, a round trip (2 x delay) or '
-                             f'more between blackouts (a repeat must find one), stalls and blackouts <= {OUTAGE_MAX} ms')
+                and (name != 'blackout' or vals[1] <= OUTAGE_MAX and vals[0] - vals[1] >= max(NET_PAUSE_MAX, 2 * d))):
+            raise ValueError(f'NETSIM link {text!r}: /{o}: lengths > 0, LOSS 1..100, MIN <= MAX < EVERY, {NET_PAUSE_MAX} ms and a '
+                             f'round trip (2 x delay) or more between blackouts (a repeat must find one), stalls and blackouts <= {OUTAGE_MAX} ms')
         link.update(zip(keys, vals))
     return link
 
@@ -279,7 +282,7 @@ def link_on(link):
     n = {k: int(link.get(k, 0) or 0) for ks in (NET_BASE[:3], *NET_OUTAGES.values()) for k in ks}
     return (any(n[k] for k in NET_BASE[:3]) or (n['net_burst_good_ms'] > 0 and n['net_burst_bad_ms'] > 0 and n['net_burst_loss_pct'] > 0)
             or (n['net_stall_every_ms'] > 0 and n['net_stall_max_ms'] > 0 and n['net_stall_max_ms'] >= n['net_stall_min_ms'])
-            or (n['net_blackout_every_ms'] > 0 and n['net_blackout_ms'] > 0))
+            or (n['net_blackout_every_ms'] > 0 and n['net_blackout_ms'] > 0) or n['net_lone_ms'] > 0)
 
 
 def link_text(ini):
@@ -290,7 +293,7 @@ def link_text(ini):
     b, s, o = ([n(k) for k in NET_OUTAGES[name]] for name in ('burst', 'stall', 'blackout'))
     return (text + (f', burst {b[0]}/{b[1]} ms {b[2]}%' if all(b) else '')
             + (f', stall every {s[0]} ms {s[1]}..{s[2]} ms' if s[0] and s[2] and s[2] >= s[1] else '')
-            + (f', blackout every {o[0]} ms {o[1]} ms' if all(o) else ''))
+            + (f', blackout every {o[0]} ms {o[1]} ms' if all(o) else '') + (f', one lost every {n("net_lone_ms")} ms' if n('net_lone_ms') else ''))
 
 
 def parse_netsim(net, reorder=None):
@@ -310,6 +313,8 @@ def parse_netsim(net, reorder=None):
     links = parse_links(net)
     if reorder == '1' and not any(map(link_on, links.values())):
         raise ValueError(f'NET_REORDER=1 with NETSIM={net!r}: no impairment, so netsim is off')
+    if reorder == '1' and any('net_lone_ms' in link for link in links.values()):
+        raise ValueError(f'NET_REORDER=1 with NETSIM={net!r}: the stress mode has no packets, so /lone= does nothing')
     return tuple(links[None][k] for k in NET_BASE)
 
 

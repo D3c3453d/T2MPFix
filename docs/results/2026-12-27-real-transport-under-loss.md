@@ -46,10 +46,10 @@ DLL `11718578b40aa949…` = `51f8f805…` plus the QA command `port`; the fixes 
 | 150 ± 75 ms, 10 % | off (stock) | 10.4 / 47.2 | 47.9 | 1477 ms | 569 ms | 5.5 % |
 
 The netsim had shown the fixed avatar at 60 ± 30 ms / 2 % with a p95 lag of ~240 ms and 0–0.16 % frozen, at 150 ± 75 / 10 % with ~435 ms and ≤ 0.7 %. So **the fixes still beat stock on a lossy link** (no hops of 30 units, on the path), **but the avatar stops for about half a second at every lost packet**, where the netsim
-let it walk on. Every number with simulated loss in this folder is from the gentler link.
+let it walk on. Every number with simulated loss in this folder from before `6082861e…` is from the gentler link.
 
 ## What follows
-- Item 9eb: the netsim models the window, the shared packets and the retry timer; then all net bars again.
+- Item 9eb: the netsim models the window, the shared packets and the retry timer: done the same day, `2026-12-27-netsim-models-the-link.md` (with the finer rules of the timer, the pauses and the window, and a third relay session).
 - Item 9f: shorten the hold. DirectPlay documents a longest pause between send attempts ([DPN_CAPS_EX](https://documentation.help/DirectPlay/dpn_caps_ex.htm), `dwMaxSendRetryInterval`); the game doesn't seem to set it (Derived: no such call in the decompile of its DirectPlay wrapper). Whether it helps: Unknown.
 
 ## Checked independently

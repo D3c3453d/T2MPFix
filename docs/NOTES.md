@@ -144,6 +144,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [The catch-up no longer stalls at a landing above ~300 fps nor hops in a vertical fall (2026-12-25, `51f8f805…`, refine item 9d)](results/2026-12-25-catch-up-leftovers.md)
 - [The QA tools report no pass or number they didn't earn; the simulated loss is too gentle (2026-12-25, tools only, refine item 2c)](results/2026-12-25-harness-leftovers.md)
 - [What the game's real transport does with a lost packet: the sender stops for 0.5–1.1 s (2026-12-27, `11718578…`, refine item 9ea)](results/2026-12-27-real-transport-under-loss.md)
+- [The netsim is a DirectPlay link per player and matches the real one; the fixed avatar misses the net bars on it (2026-12-27, `6082861e…`, refine item 9eb)](results/2026-12-27-netsim-models-the-link.md)
 
 ## Stock steering reads uninitialized stack (fixed by `steer_fix`)
 

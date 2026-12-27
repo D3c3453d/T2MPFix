@@ -146,6 +146,33 @@ class Read(unittest.TestCase):
         self.assertEqual((r['deliver_ms']['n'], r['deliver_ms']['max']), (640, 110))
 
 
+class ReadNetsim(unittest.TestCase):
+    def test_the_same_figures_from_a_netsim_run(self):
+        times = [50 * i for i in range(840)]
+        with tempfile.TemporaryDirectory() as d:
+            def tel(lane, letter, rows, more=''):
+                with open(f'{d}/{lane}_tel.csv', 'w') as f:
+                    f.write(''.join(f'{letter},{t:.3f},0,5,{s},0\n' for t, s in rows) + more)
+            tel('client1', 'S', [(20005 if i == 401 else t, i) for i, t in enumerate(times)])
+            here = [(t + 60, i) for i, t in enumerate(times) if t < 20000 or t >= 21000] + [(20560, 401), (20800, 408)]
+            # the netsim gets a heartbeat 13 ms after its send, so the packet with seq 400 is lost at 20013; 401 is sent 5 ms after 400
+            tel('host', 'H', sorted(here), 'P,20013.000,0,7,2000\nP,500.000,0,7,9\n'        # the second one before the first 4 s are over
+                + ''.join(f'D,{t + 60:.3f},0,5,{i},delivered,terse,0,47.000,0010\n' for i, t in enumerate(times[:300])))
+            with open(f'{d}/host_T2MPFix.log', 'w') as f:
+                f.write('[ 1.0] netsim: delay 60 ms, jitter +-0 ms, loss 0%, seed 1, in order, one lost every 5000 ms\n')
+            (r,) = relay.read(d)
+        self.assertEqual(r['ctl'], 'netsim: delay 60 ms, jitter +-0 ms, loss 0%, seed 1, in order, one lost every 5000 ms')
+        self.assertEqual((r['seconds'], r['hb_per_s'], r['deliver_ms']['p50']), (42, 20.0, 60))
+        self.assertEqual((r['after_loss_ms']['n'], r['after_loss_ms']['max'], r['fresh_ms']['max']), (1, 547, 1047))
+        self.assertEqual(r['hb_gap_ms']['max'], 550)
+
+    def test_no_netsim_line_is_no_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ('client1_tel.csv', 'host_tel.csv', 'host_T2MPFix.log'):
+                open(f'{d}/{name}', 'w').close()
+            self.assertRaises(SystemExit, relay.read, d)
+
+
 class Problems(unittest.TestCase):
     PLAN = [(20, 'delay=60'), (20, 'delay=60 lone=5000')]
 

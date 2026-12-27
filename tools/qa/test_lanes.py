@@ -435,26 +435,33 @@ class Lanes(unittest.TestCase):
         self.assertEqual(lanes.link_text(link), plain)
         link = lanes.parse_link('150,75,10,7/burst=3000:300:80/stall=7000:500:2000/blackout=25000:5000')
         self.assertEqual(lanes.link_text(dict(link, net_reorder='1')), full)
+        lone = 'delay 60 ms, jitter +-0 ms, loss 0%, seed 1, in order, one lost every 100000 ms'
+        self.assertIn(f'"{lone}"', c_test)
+        self.assertEqual(lanes.link_text(lanes.parse_link('60,0,0/lone=100000')), lone)
         for k in [k for ks in (lanes.NET_BASE, *lanes.NET_OUTAGES.values()) for k in ks]:
             self.assertIn(f'cfg.net.{k[4:]} = GetPrivateProfileIntA("qa", "{k}", {int(k == "net_seed")}, ini);', main)
 
     def test_outages(self):
         """Refine item 9b: bursts, stalls and blackouts in a NETSIM link."""
         self.assertEqual(lanes.parse_link('60,30,2'), {'net_delay_ms': 60, 'net_jitter_ms': 30, 'net_loss_pct': 2, 'net_seed': 1})
-        self.assertEqual(lanes.parse_link('60,30,2,5/blackout=900:8/burst=4:5:6'),
-                         {'net_delay_ms': 60, 'net_jitter_ms': 30, 'net_loss_pct': 2, 'net_seed': 5, 'net_blackout_every_ms': 900,
+        self.assertEqual(lanes.parse_link('60,30,2,5/blackout=5008:8/burst=4:5:6'),
+                         {'net_delay_ms': 60, 'net_jitter_ms': 30, 'net_loss_pct': 2, 'net_seed': 5, 'net_blackout_every_ms': 5008,
                           'net_blackout_ms': 8, 'net_burst_good_ms': 4, 'net_burst_bad_ms': 5, 'net_burst_loss_pct': 6})
-        for ok in ('0,0,0/burst=1:1:100', '0,0,0/stall=10:9:9', '0,0,0/stall=10:1:9'):
+        for ok in ('0,0,0/burst=1:1:100', '0,0,0/stall=10:9:9', '0,0,0/stall=10:1:9', '0,0,0/lone=1'):
             self.assertTrue(lanes.link_on(lanes.parse_link(ok)), ok)
-            self.assertEqual(lanes.parse_netsim(ok, '1'), (0, 0, 0, 1))         # an outage alone is netsim
+            self.assertEqual(lanes.parse_netsim(ok, '' if 'lone' in ok else '1'), (0, 0, 0, 1))         # an outage alone is netsim
         for bad in ('60,30,2/', '60,30,2/burst', '60,30,2/burst=1:2', '60,30,2/burst=1:2:101', '60,30,2/burst=1:2:0',
                     '60,30,2/burst=0:2:9', '60,30,2/burst=1:0:9', '60,30,2/stall=9:3:9', '60,30,2/stall=9:4:3', '60,30,2/stall=9:0:3',
                     '0,0,0/blackout=9:9', '60,30,2/blackout=900:0', '60,30,2/blackout=900:-1', '60,30,2/blackout=900:8:7',
-                    '50,0,0/blackout=100:60', '50,0,0/blackout=160:61', '60,30,2/blackout=100000:30001', '60,30,2/stall=40000:1:30001', '60,30,2/blackout=100000000:8',
-                    '60,30,2/lag=9:8', '60,30,2/burst=1:2:3/burst=1:2:3', '60,30,2/burst=1:2: 3', '/burst=1:2:3', '60,30/burst=1:2:3'):
+                    '50,0,0/blackout=5059:60', '3000,0,0/blackout=6059:60', '60,30,2/blackout=900:8', '60,30,2/blackout=100000:30001', '60,30,2/stall=40000:1:30001', '60,30,2/blackout=100000000:8',
+                    '60,30,2/lag=9:8', '60,0,0/lone=0', '60,0,0/lone=5:5', '60,0,0/lone', '60,30,2/burst=1:2:3/burst=1:2:3', '60,30,2/burst=1:2: 3', '/burst=1:2:3', '60,30/burst=1:2:3'):
             with self.assertRaises(ValueError, msg=bad):
                 lanes.parse_netsim(bad)
-        self.assertEqual(lanes.parse_link('50,0,0/blackout=160:60/stall=30001:1:30000')['net_blackout_ms'], 60)
+        self.assertEqual(lanes.parse_link('50,0,0/blackout=5060:60/stall=30001:1:30000')['net_blackout_ms'], 60)
+        self.assertEqual(lanes.parse_netsim('60,0,0/lone=5'), (60, 0, 0, 1))
+        for net in ('60,0,0/lone=5', '60,0,0@host=60,0,0/lone=5'):
+            with self.assertRaises(ValueError, msg='the stress mode has no packets to lose'):
+                lanes.parse_netsim(net, '1')
         self.assertFalse(lanes.link_on({}))
         off = 'delay 0 ms, jitter +-0 ms, loss 0%, seed 1, in order'
         self.assertEqual(lanes.link_text({}), off)

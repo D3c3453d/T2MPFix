@@ -9,6 +9,7 @@ delays and drops packets. No netsim: what is measured is DirectPlay itself.
   relay.py read <folder> [--slices]
       per phase of >= 20 s (its first 4 s left out: the link just changed), client1's side as the sender: what became of its
       heartbeats and packets, as JSON lines (read()); --slices also writes <folder>/phase<n>_{client1,host}_tel.csv for analyze.py.
+      A run_ab.sh folder with NETSIM (client1 moving) gives one line with the same figures for the heartbeats: netsim against relay.
 
 DirectPlay binds port 5198 on each of the PC's addresses and not on 127.0.0.1, so the relay takes port 5298 of one of them; client1
 joins that address (hostaddr_default in its dark_net.cfg and cam.cfg, put back afterwards) on that port (QA command "port")."""
@@ -265,19 +266,63 @@ def steady(sends, a, b, most=100):
     return i >= 0 and j < len(sends) and all(y - x <= most for x, y in zip(sends[i:j + 1], sends[i + 1:j + 1]))
 
 
+def heartbeats(sent, here, lost_at, delay, t0, end, lag=0):
+    """What became of the client's heartbeats from t0 to end (ms), as read() describes them. sent, here: [(ms, seq)] of the client's S
+    and the host's H rows; lost_at: when packets of the client's were lost; delay: the link's, one way; lag: a
+    heartbeat's way from its send to where the losses happen."""
+    times, sends, when = [t for t, _ in here], [t for t, _ in sent], {}
+    for t, seq in sent:
+        when.setdefault(seq, t)                             # (a run is shorter than 65536 heartbeats)
+    hbs = [s for s in sent if t0 <= s[0] < end - 4000]
+    deliver = []
+    for t, seq in hbs:
+        hit = next((i for i in range(bisect.bisect_left(times, t), len(here)) if (here[i][1] - seq) & 0xffff < 0x8000), None)
+        if hit is not None:
+            deliver.append(times[hit] - t)
+    rows = [t for t in times if t0 <= t < end]
+    gaps = [b - a for a, b in zip(rows, rows[1:]) if steady(sends, a - delay, b - delay)]
+    after, fresh, usual = [], [], (pct(deliver, .5) or 0) + 50
+    for at in lost_at:
+        i = bisect.bisect_right(sends, at - lag)            # the first heartbeat sent after the drop
+        if not t0 <= at < end or i == len(sent):
+            continue
+        newer = [(t, seq) for t, seq in here[bisect.bisect_right(times, at):] if (seq - sent[i][1]) & 0xffff < 0x8000]
+        if newer:
+            after.append(newer[0][0] - at)
+        t = next((t for t, seq in newer if t - when.get(seq, -1e9) <= usual), None)
+        if t is not None:
+            fresh.append(t - at)
+    return {'hb_per_s': round(len(hbs) / (end - 4000 - t0) * 1000, 1), 'deliver_ms': spread(deliver), 'hb_gap_ms': spread(gaps),
+            'after_loss_ms': spread(after), 'fresh_ms': spread(fresh)}
+
+
+def read_netsim(folder):
+    """The same for a run_ab.sh folder with NETSIM (client1 moving, no relay): one dict, its losses from the netsim's P rows. The heartbeats
+    reach the netsim through the real localhost link, ~17 ms after their send."""
+    with open(f'{folder}/host_T2MPFix.log') as f:
+        m = re.search(r'\] (netsim: delay (\d+) ms.*)', f.read())
+    sent, here = ([(float(r[1]), int(r[4])) for r in rows_of(f'{folder}/{name}_tel.csv', letter)] for name, letter in (('client1', 'S'), ('host', 'H')))
+    if not m or not sent or not here:
+        sys.exit(f'FAIL {folder}: neither a relay run (relay.csv) nor a netsim run')
+    begin, end = sent[0][0], sent[-1][0]
+    lost_at = [float(r[1]) for r in rows_of(f'{folder}/host_tel.csv', 'P')]
+    when = {seq: t for t, seq in reversed(sent)}
+    way = [float(r[1]) - float(r[8]) - when[int(r[4])] for r in rows_of(f'{folder}/host_tel.csv', 'D') if len(r) > 8 and int(r[4]) in when]
+    return {'ctl': m[1], 'seconds': round((end - begin) / 1000), **heartbeats(sent, here, lost_at, float(m[2]), begin + 4000, end, pct([w for w in way if w >= 0], .5) or 0)}
+
+
 def read(folder, slices=False):
     """One dict per phase: hb_per_s, packets_per_s (client1's), lost_pct; deliver_ms (a heartbeat's send -> the host's first H row with
     it or a later one), hb_gap_ms (between H rows while the client kept sending: steady()), after_loss_ms (a dropped data packet -> the first H
     row with a heartbeat sent after the drop), fresh_ms (-> the first of those that is no older than usual: the phase's median + 50),
     span (packets in flight, how often), ack_ms, repeat_ms and
     give_up_ms (a lost packet -> its repetition, or the word that it won't come)."""
+    if not os.path.exists(f'{folder}/relay.csv'):
+        return [read_netsim(folder)]
     phases, packets = load(folder)
     spans, acked, repaired = window_and_repair(packets)
     sent = [(float(r[1]), int(r[4])) for r in rows_of(f'{folder}/client1_tel.csv', 'S')]
     here = [(float(r[1]), int(r[4])) for r in rows_of(f'{folder}/host_tel.csv', 'H')]
-    times, when = [t for t, _ in here], {}
-    for t, seq in sent:
-        when.setdefault(seq, t)                             # (a run is shorter than 65536 heartbeats)
     res = []
     for n, ((begin, ctl_text), (end, _)) in enumerate(zip(phases, phases[1:])):
         if end - begin < 20000 or 'quit' in ctl_text:
@@ -285,32 +330,14 @@ def read(folder, slices=False):
         t0 = begin + 4000
         inside = lambda t: t0 <= t < end
         delay = float((re.search(r'\bdelay=([\d.]+)', ctl_text) or [0, 0])[1])
-        hbs = [s for s in sent if t0 <= s[0] < end - 4000]
-        deliver = []
-        for t, seq in hbs:
-            hit = next((i for i in range(bisect.bisect_left(times, t), len(here)) if (here[i][1] - seq) & 0xffff < 0x8000), None)
-            if hit is not None:
-                deliver.append(times[hit] - t)
-        rows, sends = [t for t in times if inside(t)], [t for t, _ in sent]
-        gaps = [b - a for a, b in zip(rows, rows[1:]) if steady(sends, a - delay, b - delay)]
         mine = [p for p in packets if p[1] == 'U' and inside(p[0])]
         data = [p for p in mine if parse_packet(p[5])['data']]
-        after, fresh, usual = [], [], (pct(deliver, .5) or 0) + 50
-        for p in data:
-            i = bisect.bisect_right(sends, p[0])            # the first heartbeat sent after the drop
-            if p[2] == 'pass' or i == len(sent):
-                continue
-            newer = [(t, seq) for t, seq in here[bisect.bisect_right(times, p[0]):] if (seq - sent[i][1]) & 0xffff < 0x8000]
-            if newer:
-                after.append(newer[0][0] - p[0])
-            t = next((t for t, seq in newer if t - when.get(seq, -1e9) <= usual), None)
-            if t is not None:
-                fresh.append(t - p[0])
+        hb = heartbeats(sent, here, [p[0] for p in data if p[2] != 'pass'], delay, t0, end)
         flight = [s for t, s in spans if inside(t)]
-        res.append({'phase': n, 'ctl': ctl_text, 'seconds': round((end - begin) / 1000), 'hb_per_s': round(len(hbs) / (end - 4000 - t0) * 1000, 1),
+        res.append({'phase': n, 'ctl': ctl_text, 'seconds': round((end - begin) / 1000), 'hb_per_s': hb['hb_per_s'],
                     'packets_per_s': round(len(data) / (end - t0) * 1000, 1),
-                    'lost_pct': round(100 * sum(p[2] != 'pass' for p in mine) / max(1, len(mine)), 1), 'deliver_ms': spread(deliver),
-                    'hb_gap_ms': spread(gaps), 'after_loss_ms': spread(after), 'fresh_ms': spread(fresh), 'span': {s: flight.count(s) for s in sorted(set(flight))},
+                    'lost_pct': round(100 * sum(p[2] != 'pass' for p in mine) / max(1, len(mine)), 1),
+                    **{k: hb[k] for k in ('deliver_ms', 'hb_gap_ms', 'after_loss_ms', 'fresh_ms')}, 'span': {s: flight.count(s) for s in sorted(set(flight))},
                     'ack_ms': spread([ms for t, ms in acked if inside(t)]),
                     'repeat_ms': spread([ms for t, _, how, ms in repaired if inside(t) and how == 'repeat']),
                     'give_up_ms': spread([ms for t, _, how, ms in repaired if inside(t) and how == 'give up'])})

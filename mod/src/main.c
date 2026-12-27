@@ -221,7 +221,8 @@ static uint8_t *remote_ghost(int obj)
 /* ---------- QA network impairment: delay, jitter, loss on incoming ghost heartbeats ----------
  * The game's transport is DirectPlay (the exe also imports 19 WS2_32 functions, use unknown, probably the global
  * server), so instead of a UDP relay the impairment sits in front of the stock heartbeat message handlers: each message
- * is copied as it arrives (they all point into one receive buffer) and its handler runs when netsim.h says it is due.
+ * is copied as it arrives (they all point into one receive buffer) and its handler runs when netsim.h says it is due, on the
+ * link of the player who sent it.
  * In front of the handlers, not of 0x5539d0 behind them: they fill what their message lacks (a mode, a position) from
  * the ghost's newest state, which must be the state at delivery. Both machines apply it, so each direction sees the
  * configured one-way delay. All of its hooks or none: net_ready stays 0 and the detours pass through. */
@@ -236,7 +237,7 @@ static remote_remove_t o_remote_remove;
 static ghost_owner_t o_ghost_owner;
 static net_queue_t net_q;
 static int net_ready;
-static unsigned net_dropped, net_delayed, net_delivered, net_resent, net_flushed, net_early, net_ignored;
+static unsigned net_dropped, net_delayed, net_flushed, net_early, net_ignored;
 static int net_most;                /* the longest the queue got */
 static int net_now;                 /* the outages (net_outage()) at the last ghost frame */
 static unsigned net_outages[3];     /* bursts, stalls, blackouts seen */
@@ -253,7 +254,7 @@ static void tel_net(const net_msg_t *m, const char *event, double t)
     fprintf(g_tel, flags < 0 ? "-1\n" : "%04x\n", (unsigned)flags);
 }
 
-static void net_run(net_msg_t *m)
+static void net_handle(net_msg_t *m)
 {
     switch (m->kind) {
     case NET_FULL: o_hb_full(m->obj, m->seq, m->relobj, m->data, m->has_extra ? m->extra : NULL); break;
@@ -269,18 +270,30 @@ static void net_deliver(int i, double t)
 {
     net_msg_t m;
     net_take(&net_q, i, &m);
-    net_delivered++;
+    if (m.lost) {
+        net_dropped++;
+        tel_net(&m, "dropped", t);
+        return;
+    }
+    net_delayed++;
     tel_net(&m, "delivered", t);
-    net_run(&m);
+    net_handle(&m);
 }
 
 /* Every ghost frame, before the remote ghosts move. */
 static void netsim_tick(void)
 {
     static const char *const name[3] = { "burst", "stall", "blackout" };
+    static unsigned losses;
     int i;
     double t = now_ms();
     int was = net_now;
+    net_run(&net_q, &cfg.net, t);
+    for (; losses < net_q.packets_lost; losses++)       /* when, which player's packet, which one */
+        if (g_tel && net_q.packets_lost - losses <= NET_LOSSES) {
+            const net_loss_t *l = &net_q.loss[losses % NET_LOSSES];
+            fprintf(g_tel, "P,%.3f,%u,%d,%u\n", l->at, sim_ms(), l->sender, l->packet);
+        }
     net_now = net_outage(&net_q, &cfg.net, t);
     for (i = 0; i < 3; i++) {
         int on = net_now >> i & 1;
@@ -291,10 +304,18 @@ static void netsim_tick(void)
     while ((i = net_next(&net_q, t)) >= 0) net_deliver(i, t);
 }
 
+/* The player whose message is being handled: DirectPlay's id. */
+static int net_sender(void)
+{
+    uint8_t *nm = *(uint8_t **)VA(A_NETMANAGER);
+    return nm && *(void **)nm == (void *)VA(A_NETMANAGER_VTABLE) ? FLD(nm, NETMAN_SENDER, int) : -1;
+}
+
 static void net_arrive(int kind, int obj, int seq, int relobj, const uint8_t *msg, const int16_t *extra)
 {
-    net_msg_t m = { .arrived = now_ms(), .obj = obj, .seq = seq, .relobj = relobj, .kind = kind, .has_extra = extra != NULL };
-    int retries;
+    net_msg_t m = { .arrived = now_ms(), .sender = net_sender(), .obj = obj, .seq = seq, .relobj = relobj, .kind = kind,
+                    .has_extra = extra != NULL };
+    static int links;
     memcpy(m.data, msg, net_payload(kind));
     if (extra) memcpy(m.extra, extra, sizeof m.extra);
     if (!remote_ghost(obj)) {           /* the handlers ignore it; held, it could reach a ghost created meanwhile */
@@ -302,19 +323,14 @@ static void net_arrive(int kind, int obj, int seq, int relobj, const uint8_t *ms
         tel_net(&m, "ignored", m.arrived);
         return;
     }
-    if (!net_schedule(&net_q, &cfg.net, m.arrived, obj, net_guaranteed(kind), &m.due, &retries)) {
-        net_dropped++;
-        tel_net(&m, "dropped", m.arrived);
-        return;
-    }
     while (net_q.n == NET_QUEUE) {      /* full: the next one goes early (nothing is lost, the order is kept) */
         net_early++;
         net_deliver(net_next(&net_q, HUGE_VAL), m.arrived);
     }
-    *net_push(&net_q) = m;
-    net_delayed++;
-    net_resent += retries;
+    net_send(&net_q, &cfg.net, m.arrived, &m);
     if (net_q.n > net_most) net_most = net_q.n;
+    if (net_q.links != links) logf_("netsim: a link for player %08x (ghost %d)", (unsigned)m.sender, obj);
+    links = net_q.links;
 }
 
 static void __cdecl hk_hb_full(int obj, int seq, int relobj, uint8_t *hb, int16_t *extra)
@@ -615,6 +631,7 @@ static void load_config(const char *ini, const char *dir)
     cfg.net.stall_max_ms = GetPrivateProfileIntA("qa", "net_stall_max_ms", 0, ini);
     cfg.net.blackout_every_ms = GetPrivateProfileIntA("qa", "net_blackout_every_ms", 0, ini);
     cfg.net.blackout_ms = GetPrivateProfileIntA("qa", "net_blackout_ms", 0, ini);
+    cfg.net.lone_ms = GetPrivateProfileIntA("qa", "net_lone_ms", 0, ini);
     char bot[MAX_PATH] = "";
     GetPrivateProfileStringA("qa", "bot", "", bot, sizeof bot, ini);
     if (bot[0]) snprintf(cfg.bot, sizeof cfg.bot, "%s%s", dir, bot);
@@ -701,9 +718,10 @@ static void shutdown_(int process_exit)
     if (!g_log) return;
     for (int i = 0; i < N_FIXES; i++)
         if (fix_on[i] && fixes[i]->exit) fixes[i]->exit();
-    if (net_ready) logf_("netsim totals: delivered %u, retransmitted %u, flushed %u, ignored %u (no ghost), early %u (queue "
-                         "full), pending %d, longest queue %d; bursts %u, stalls %u, blackouts %u", net_delivered, net_resent,
-                         net_flushed, net_ignored, net_early, net_q.n, net_most, net_outages[0], net_outages[1], net_outages[2]);
+    if (net_ready) logf_("netsim totals: packets %u, lost %u, repeated or given up %u, links %d; heartbeats delivered %u, flushed %u, "
+                         "ignored %u (no ghost), early %u (queue full), pending %d, longest queue %d; bursts %u, stalls %u, blackouts %u",
+                         net_q.packets, net_q.packets_lost, net_q.resent, net_q.links, net_delayed, net_flushed, net_ignored, net_early,
+                         net_q.n, net_most, net_outages[0], net_outages[1], net_outages[2]);
     logf_("exit: frames %u, netsim delayed %u dropped %u; %s (%d hooks, %s)", g_frames, net_delayed, net_dropped,
           detach_note(process_exit, g_hooked), g_hooked, g_pinned ? "pinned" : "not pinned");
     FILE *t = g_tel, *l = g_log;
