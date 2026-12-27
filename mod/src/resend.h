@@ -41,6 +41,18 @@ static inline void rs_drop_late(rs_queue_t *q, double now)
         if (q->p[i].due < now - RS_LATE) { q->p[i] = q->p[--q->n]; q->late++; }
 }
 
+/* "10.0.0.7" (UTF-16, as DirectPlay names an address) -> 1 and its bytes in network order; 0: something else, a name for example. */
+static inline int rs_ipv4(const uint16_t *s, uint8_t out[4])
+{
+    for (int i = 0; i < 4; i++, s++) {
+        int v = 0, digits = 0;
+        for (; *s >= '0' && *s <= '9' && digits < 3; s++, digits++) v = v * 10 + (*s - '0');
+        if (!digits || v > 255 || *s != (i < 3 ? '.' : 0)) return 0;
+        out[i] = (uint8_t)v;
+    }
+    return 1;
+}
+
 /* A packet goes out at now: plan its copies. */
 static inline void rs_sent(rs_queue_t *q, double now, uintptr_t sock, const uint8_t *b, int len, const void *addr, int addr_len,
                            int copies, double gap_ms)

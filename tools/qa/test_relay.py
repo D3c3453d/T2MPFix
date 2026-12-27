@@ -160,6 +160,17 @@ class Read(unittest.TestCase):
                               [(t + 60, i) for i, t in enumerate(times)])
         self.assertEqual((r['packets_per_s'], r['lost_pct'], r['after_loss_ms']['n']), (20.0, 0.0, 0))
 
+    def test_a_full_line_is_counted_apart_from_random_loss(self):
+        times = [50 * i for i in range(840)]
+        fate = lambda i: 'full' if i % 10 == 0 else 'lost' if i % 20 == 5 else 'pass'
+        ups = [up(t, data(i, 0), fate(i)) for i, t in enumerate(times)]
+        downs = [(t + 1, 'D', 'full' if i % 4 == 0 else 'pass', -1 if i % 4 == 0 else t + 61, 28, data(i, 0)) for i, t in enumerate(times)]
+        (r,), _ = self.run_of(ups + downs, [(t, i) for i, t in enumerate(times)], [(t + 60, i) for i, t in enumerate(times) if fate(i) == 'pass'],
+                              ((1000, '[delay, 60] [rate, 4000]'), (41000, '[quit, 1]')))
+        self.assertEqual((r['full_pct'], r['lost_pct']), ({'U': 10.0, 'D': 25.0}, 5.0))
+        self.assertEqual(r['kb_per_s'], {'U': round(20 * (len(data(0, 0)) // 2 + 28) / 1000, 2), 'D': 1.12})      # offered to the line, 28 bytes of headers each
+        self.assertEqual(r['after_loss_ms']['n'], 72 + 36)                      # both kinds hold the heartbeats
+
     def test_repeats_and_give_ups_apart(self):
         times = [50 * i for i in range(840)]
         packets = [up(t, data(i, 0, i == 400), 'lone' if i in (400, 600) else 'pass') for i, t in enumerate(times)]
@@ -223,6 +234,76 @@ class Problems(unittest.TestCase):
         for text, words in ((self.text(end='1,U,pass,1,8,3f'), 'did not end'), (self.text(n=5), 'fewer than 100'),
                             (self.text(fate='pass'), 'dropped nothing'), (self.text(ctls=('[delay, 60]', '[quit, 1]')), 'never began'), ('', 'did not end')):
             self.assertTrue(any(words in b for b in relay.problems(text, self.PLAN)), (words, relay.problems(text, self.PLAN)))
+
+
+    def limited(self, out=lambda t, n: t + 60 + (n + 28) / 4, fate='full', ctl='[delay, 60] [rate, 4000] [on, 1]'):
+        lines = ['# relay port 5298 -> 5198', '# ctl 0.000 ' + ctl]
+        lines += [f'{t},U,pass,{out(t, 100):.3f},100,3f020000' for t in range(0, 6000, 50)] + [f'6000,U,{fate},-1,100,3f020000']
+        return '\n'.join(lines + ['# ctl 7000.000 [quit, 1]', '# end']) + '\n'
+
+    def test_a_limit_shows_in_every_packet(self):
+        plan = [(20, 'delay=60 rate=4000 on=1')]
+        self.assertEqual(relay.problems(self.limited(), plan), [])
+        self.assertEqual(relay.problems(self.limited(fate='pass'), plan)[:1], ['phase "delay=60 rate=4000 on=1": the line let a packet through too early'])  # out = -1
+        self.assertEqual(relay.problems(self.limited(out=lambda t, n: t + 60), plan), ['phase "delay=60 rate=4000 on=1": the line let a packet through too early'])
+        self.assertEqual(relay.problems(self.limited(out=lambda t, n: t + 55 + (n + 28) / 4, ctl='[delay, 60] [jitter, 5] [rateup, 4000]'),
+                                        [(20, 'delay=60 jitter=5 rateup=4000')]), [])
+        self.assertEqual(relay.problems(self.limited(out=lambda t, n: t + 60, ctl='[delay, 60] [ratedown, 4000]'), [(20, 'delay=60 ratedown=4000')]), [])  # the other way is free
+
+    def test_a_full_line_is_no_random_loss(self):
+        for fate, bad in (('full', ['phase "delay=60 rate=4000 loss=2" dropped nothing']), ('lost', [])):
+            self.assertEqual(relay.problems(self.limited(fate=fate, ctl='[delay, 60] [rate, 4000] [loss, 2]'), [(20, 'delay=60 rate=4000 loss=2')]), bad)
+
+
+EARLY = 'the line let a packet through too early'
+
+
+class Limit(unittest.TestCase):
+    def one_way(self, way, ctl, out):
+        lines = ['# relay port 5298 -> 5198', '# ctl 0.000 ' + ' '.join(f'[{k}, {v}]' for k, v in (w.split('=') for w in ctl.split()))]
+        lines += [f'{t},{way},pass,{t + out:.3f},100,3f020000' for t in range(0, 6000, 50)]
+        return relay.problems('\n'.join(lines + ['# ctl 7000.000 [quit, 1]', '# end']) + '\n', [(20, ctl)])
+
+    def test_each_way_has_its_own_rate(self):          # 100 + 28 bytes: 32 ms at 4000 bytes/s, 64 at 2000
+        for way, ctl, least in (('U', 'delay=60 rate=4000 rateup=2000', 64), ('D', 'delay=60 rate=4000 ratedown=2000', 64), ('D', 'delay=60 rate=4000', 32),
+                                ('U', 'delay=60 rate=4000 ratedown=2000', 32), ('D', 'delay=60 rate=4000 rateup=2000', 32)):
+            self.assertEqual(self.one_way(way, ctl, 60 + least), [], (way, ctl))
+            self.assertEqual(self.one_way(way, ctl, 60 + least - 2), [f'phase "{ctl}": {EARLY}'], (way, ctl))
+
+    def test_a_millisecond_of_slack_and_the_headers(self):
+        self.assertEqual(self.one_way('U', 'delay=60 rate=4000', 91.5), [])
+        self.assertEqual(self.one_way('U', 'delay=60 rate=4000', 90), [f'phase "delay=60 rate=4000": {EARLY}'])   # 7 ms of the 32 are the headers'
+
+
+class Shares(unittest.TestCase):
+    def test_full_pct_is_of_that_ways_own_packets(self):
+        times = [50 * i for i in range(840)]
+        downs = [(t + 1, 'D', 'full' if i % 8 == 0 else 'pass', -1 if i % 8 == 0 else t + 61, 28, data(i, 0)) for i, t in enumerate(times) if i % 2 == 0]
+        (r,), _ = Read().run_of([up(t, data(i, 0)) for i, t in enumerate(times)] + downs, [(t, i) for i, t in enumerate(times)],
+                                           [(t + 60, i) for i, t in enumerate(times)], ((1000, '[delay, 60] [rate, 4000]'), (41000, '[quit, 1]')))
+        self.assertEqual(r['full_pct'], {'U': 0.0, 'D': 25.0})
+
+
+class Line(unittest.TestCase):
+    def run_of(self, ctl, every, bg=None):
+        lines = ['# relay port 5298 -> 5198', '# ctl 0.000 ' + ' '.join(f'[{k}, {v}]' for k, v in (w.split('=') for w in ctl.split()))]
+        for t in range(0, 20000, every):
+            lines += [f'{t},U,pass,{t + 1000},100,3f020000'] + ([f'# bg {t} U {bg * t // 1000} 0 D {40 * t // 1000} 0'] if bg is not None and t % 1000 == 0 else [])
+        return relay.problems('\n'.join(lines + ['# ctl 21000.000 [quit, 1]', '# end']) + '\n', [(20, ctl)])
+
+    def test_no_more_goes_through_than_the_line_holds(self):
+        self.assertEqual(self.run_of('delay=60 rate=2000', 80), [])                     # 1600 bytes/s
+        self.assertEqual(self.run_of('delay=60 rate=2000', 50), ['phase "delay=60 rate=2000": more went through than the line holds (U)'])
+
+    def test_the_other_traffic_ran(self):
+        self.assertEqual(self.run_of('delay=60 rate=64000 bg=48000', 100, 40), [])      # 40 packets of 1200 bytes per second
+        missing = lambda *ways: [f'phase "delay=60 rate=64000 bg=48000": the other traffic was missing ({w})' for w in ways]
+        self.assertEqual(self.run_of('delay=60 rate=64000 bg=48000', 100, 30), missing('U'))
+        self.assertEqual(self.run_of('delay=60 rate=64000 bg=48000', 100), missing('U', 'D'))
+
+    def test_the_lobby_has_the_first_phases_link(self):
+        self.assertEqual(relay.lobby_ctl([(20, 'delay=30 jitter=5 rate=4000 loss=2'), (20, 'delay=60')]), 'delay=30 jitter=5 lobby=1')
+        self.assertEqual(relay.lobby_ctl([(20, 'loss=2')]), 'lobby=1')
 
 
 class Files(unittest.TestCase):

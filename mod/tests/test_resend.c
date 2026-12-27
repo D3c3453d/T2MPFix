@@ -24,6 +24,19 @@ static void test_wanted(void)
     CHECK(rs_wanted(b, 4), "the smallest");
 }
 
+static void test_ipv4(void)
+{
+    static const struct { const char *s; int ok; uint8_t ip[4]; } t[] = {
+        { "10.0.0.7", 1, { 10, 0, 0, 7 } }, { "255.255.255.255", 1, { 255, 255, 255, 255 } }, { "0.0.0.0", 1, { 0 } }, { "256.1.1.1", 0, { 0 } }, { "1.2.3", 0, { 0 } },
+        { "1.2.3.", 0, { 0 } }, { "1.2.3.4.5", 0, { 0 } }, { "1.2.3.4 ", 0, { 0 } }, { "1..2.3", 0, { 0 } }, { "0001.2.3.4", 0, { 0 } }, { "host", 0, { 0 } }, { "", 0, { 0 } }, { "fe80::1", 0, { 0 } } };
+    for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+        uint16_t w[32] = { 0 };
+        uint8_t ip[4] = { 9, 9, 9, 9 };
+        for (int k = 0; t[i].s[k]; k++) w[k] = (uint8_t)t[i].s[k];
+        CHECK(rs_ipv4(w, ip) == t[i].ok && (!t[i].ok || !memcmp(ip, t[i].ip, 4)), "\"%s\"", t[i].s);
+    }
+}
+
 static void test_copies(void)
 {
     fresh();
@@ -124,6 +137,7 @@ static void test_full(void)
 int main(void)
 {
     test_wanted();
+    test_ipv4();
     test_copies();
     test_order();
     test_late();

@@ -3,7 +3,7 @@
 delays and drops packets. No netsim: what is measured is DirectPlay itself.
 
   relay.py run <out folder> <mode> <host bot> <client bot> "<secs> <ctl>" ["<secs> <ctl>"...]
-      one session, host + client1; each phase applies <ctl> (relay.ps1: delay= jitter= loss= up= down= lone= lonedown= hole=1) for
+      one session, host + client1; each phase applies <ctl> (relay.ps1: delay= jitter= loss= up= down= lone= lonedown= hole=1 rate= queue= bg=) for
       <secs>; "<secs> <ctl>; <QA command>; ..." first runs those in both games. Leaves host_tel.csv, client1_tel.csv, both logs and relay.csv in the folder (a new one). Exit 1 if the session didn't
       start, a quit wasn't normal, or relay.csv shows that the phases didn't run as asked (problems()).
   relay.py read <folder> [--slices]
@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lanes
 
 PORT = 5298
+HEADERS = 28            # bytes of IP and UDP header, which a line carries too (relay.ps1 counts them in rate=)
 DIR = f'{lanes.TEST}/relay'
 WIN = f'{lanes.WIN_TEST}\\relay'
 CFGS = ('dark_net.cfg', 'cam.cfg')
@@ -39,12 +40,17 @@ def own_address():
     return out[0]
 
 
-def start_relay(secs, addr):
+def lobby_ctl(plan):
+    """The link while the players meet: the first phase's delay and jitter, no loss and no limit: a round trip that begins at 0 would be a link no one has."""
+    return ' '.join([w for w in plan[0][1].split() if w.split('=')[0] in ('delay', 'jitter')] + ['lobby=1'])
+
+
+def start_relay(secs, addr, first='delay=0'):
     os.makedirs(DIR, exist_ok=True)
     shutil.copy(f'{lanes.ROOT}/tools/win/relay.ps1', f'{DIR}/relay.ps1')
     if os.path.exists(f'{DIR}/log.csv'):
         os.remove(f'{DIR}/log.csv')
-    ctl('delay=0')
+    ctl(first)
     p = subprocess.Popen(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', f'{WIN}\\relay.ps1', '-Ctl', f'{WIN}\\ctl.txt',
                           '-Log', f'{WIN}\\log.csv', '-Addr', addr, '-Port', str(PORT), '-MaxSecs', str(int(secs))],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -99,9 +105,23 @@ def problems(text, plan):
         if k == len(seen):
             bad.append(f'phase "{ctl_text}" never began')
             break
-        fates = {l.split(',')[2] for l in seen[k][1] if not l.startswith('#')}
-        if any(want.get(key, 0) > 0 for key in ('loss', 'up', 'down', 'lone', 'lonedown', 'hole')) and not fates - {'pass'}:
+        rows = [l.split(',') for l in seen[k][1] if not l.startswith('#')]
+        if any(want.get(key, 0) > 0 for key in ('loss', 'up', 'down', 'lone', 'lonedown', 'hole')) and not {r[2] for r in rows} - {'pass', 'full'}:
             bad.append(f'phase "{ctl_text}" dropped nothing')
+        rate = {'U': want.get('rateup', want.get('rate', 0)), 'D': want.get('ratedown', want.get('rate', 0))}
+        least = want.get('delay', 0) - want.get('jitter', 0)
+        if any(r[2] == 'pass' and rate[r[1]] and float(r[3]) - float(r[0]) < least + (int(r[4]) + HEADERS) * 1000 / rate[r[1]] - 1 for r in rows):
+            bad.append(f'phase "{ctl_text}": the line let a packet through too early')
+        for way in 'UD':
+            ins = [float(r[0]) for r in rows if r[1] == way]
+            most = rate[way] * (ins[-1] - ins[0] + want.get('queue', 200) + 2000) / 1000 if ins else 0        # 2 s: the last one's own time at the slowest rates
+            if rate[way] and sum(int(r[4]) + HEADERS for r in rows if r[1] == way and r[2] == 'pass') > most:
+                bad.append(f'phase "{ctl_text}": more went through than the line holds ({way})')
+        others = [l.split() for l in seen[k][1] if l.startswith('# bg ')]
+        for way, at_ in (('U', 4), ('D', 7)):
+            asked = want.get('bgup' if way == 'U' else 'bgdown', want.get('bg', 0))
+            if asked and (len(others) < 2 or (float(others[-1][at_]) - float(others[0][at_])) * 1200e3 / max(1, float(others[-1][2]) - float(others[0][2])) < 0.8 * asked):
+                bad.append(f'phase "{ctl_text}": the other traffic was missing ({way})')
     return bad
 
 
@@ -139,7 +159,7 @@ def run(out, mode, host_bot, client_bot, *phases):
         return False
     lanes.setup(mode, *bots)
     addr = own_address()
-    relay = start_relay(sum(s for s, _ in plan) + 300, addr)
+    relay = start_relay(sum(s for s, _ in plan) + 300, addr, lobby_ctl(plan))
     ok, old = False, {}
     try:
         old = join_address(addr)
@@ -339,7 +359,8 @@ def read_netsim(folder):
 
 
 def read(folder, slices=False):
-    """One dict per phase: hb_per_s, packets_per_s and copies_per_s (client1's data packets, link_fix's copies of them), lost_pct (without the copies); deliver_ms (a heartbeat's send -> the host's first H row with
+    """One dict per phase: hb_per_s, packets_per_s and copies_per_s (client1's data packets, link_fix's copies of them), lost_pct (without the copies, nor what a full line dropped);
+    full_pct (dropped by the full queue of rate=, of all packets each way, copies too), kb_per_s (offered to the line, headers included); deliver_ms (a heartbeat's send -> the host's first H row with
     it or a later one), hb_gap_ms (between H rows while the client kept sending: steady()), after_loss_ms (a dropped data packet -> the first H
     row with a heartbeat sent after the drop), fresh_ms (-> the first of those that is no older than usual: the phase's median + 50),
     span (packets in flight, how often), ack_ms, copy_ms, repeat_ms and
@@ -353,7 +374,7 @@ def read(folder, slices=False):
     here = [(float(r[1]), int(r[4])) for r in rows_of(f'{folder}/host_tel.csv', 'H')]
     res = []
     for n, ((begin, ctl_text), (end, _)) in enumerate(zip(phases, phases[1:])):
-        if end - begin < 20000 or 'quit' in ctl_text:
+        if end - begin < 20000 or 'quit' in ctl_text or 'lobby' in ctl_text:
             continue
         t0 = begin + 4000
         inside = lambda t: t0 <= t < end
@@ -361,11 +382,14 @@ def read(folder, slices=False):
         mine = [(i, p) for i, p in enumerate(packets) if p[1] == 'U' and inside(p[0])]
         copied, mine = sum(i in copies for i, _ in mine), [p for i, p in mine if i not in copies]
         data = [p for p in mine if parse_packet(p[5])['data']]
+        ways = {w: [p for p in packets if p[1] == w and inside(p[0])] for w in 'UD'}
         hb = heartbeats(sent, here, [p[0] for p in data if p[2] != 'pass'], delay, t0, end)
         flight = [s for t, s in spans if inside(t)]
         res.append({'phase': n, 'ctl': ctl_text, 'seconds': round((end - begin) / 1000), 'hb_per_s': hb['hb_per_s'],
                     'packets_per_s': round(len(data) / (end - t0) * 1000, 1), 'copies_per_s': round(copied / (end - t0) * 1000, 1),
-                    'lost_pct': round(100 * sum(p[2] != 'pass' for p in mine) / max(1, len(mine)), 1),
+                    'lost_pct': round(100 * sum(p[2] not in ('pass', 'full') for p in mine) / max(1, len(mine)), 1),
+                    'full_pct': {w: round(100 * sum(p[2] == 'full' for p in v) / max(1, len(v)), 1) for w, v in ways.items()},
+                    'kb_per_s': {w: round(sum(p[4] + HEADERS for p in v) / (end - t0), 2) for w, v in ways.items()},
                     **{k: hb[k] for k in ('deliver_ms', 'hb_gap_ms', 'after_loss_ms', 'fresh_ms')}, 'span': {s: flight.count(s) for s in sorted(set(flight))},
                     'ack_ms': spread([ms for t, ms in acked if inside(t)]),
                     'copy_ms': spread([ms for t, _, how, ms in repaired if inside(t) and how == 'copy']),

@@ -1,6 +1,6 @@
 /* link_fix: a lost packet no longer stops everyone's movement for half a second or more. Two halves, both on the sending side:
  *  - DirectPlay's packets go out again, as exact copies, copy_ms, 3 x and 6 x copy_ms later (resend.h). DirectPlay itself repeats a lost
- *    packet only after ~2.5 round trips + 120 ms and sends nothing new meanwhile;
+ *    packet only after ~2.5 round trips + 120 ms and sends nothing new meanwhile. A player whose line the copies would fill gets none (adapt.h);
  *  - its pauses between repeats stay <= RETRY_PAUSE_MS. Stock lets them grow to 5 s, so after an outage the link stays silent for
  *    up to 5 s more. RETRIES keeps the time until a silent player is dropped where it was (~30 s).
  * The hook sits on WSASendTo and touches only calls that come from dpnet.dll. */
@@ -13,6 +13,7 @@
 #include "common.h"
 #include "fixes.h"
 #include "resend.h"
+#include "adapt.h"
 
 #define RETRY_PAUSE_MS  1000
 #define RETRIES         35
@@ -26,6 +27,13 @@ static CRITICAL_SECTION lock;           /* DirectPlay sends from its own threads
 static rs_queue_t rs;
 static int copies, copy_ms;
 static unsigned send_failed;
+
+/* The other players, as DirectPlay knows them. Only the game thread changes the table, under the lock; hk_sendto reads it there. */
+#define PEERS 16
+typedef struct { DPNID id; uint8_t ip[4], port[2]; int known, copies; adapt_t a; } peer_t;  /* ip, port: in network order; not known: gets all copies */
+static peer_t peer[PEERS];
+static int peers;
+static unsigned stopped, elsewhere;     /* how often a player's copies were stopped; packets to an address no player has (all copies) */
 
 struct IDirectPlay8Peer *dplay_peer(void)
 {
@@ -47,6 +55,75 @@ void link_copies(int n, int ms)
     EnterCriticalSection(&lock);
     copies = n;
     copy_ms = ms;
+    for (int i = 0; i < peers; i++) {       /* everyone from the start again */
+        peer[i].copies = n;
+        peer[i].a = (adapt_t){ 0 };
+    }
+    LeaveCriticalSection(&lock);
+}
+
+static int copies_for(const struct sockaddr *to)     /* under the lock */
+{
+    const struct sockaddr_in *in = (const struct sockaddr_in *)to;
+    for (int i = 0; to->sa_family == AF_INET && i < peers; i++)
+        if (peer[i].known && !memcmp(peer[i].port, &in->sin_port, 2) && !memcmp(peer[i].ip, &in->sin_addr, 4))
+            return peer[i].copies < copies ? peer[i].copies : copies;
+    elsewhere++;
+    return copies;
+}
+
+/* Where DirectPlay sends a player's packets. */
+static void find_address(struct IDirectPlay8Peer *p, peer_t *e)
+{
+    struct IDirectPlay8Address *addr = NULL;
+    WCHAR host[64] = L"";
+    DWORD port = 0, size = sizeof host, type;
+    HRESULT r = p->lpVtbl->GetPeerAddress(p, e->id, &addr, 0);
+    if (r == 0) {
+        r = addr->lpVtbl->GetComponentByName(addr, DPNA_KEY_HOSTNAME, host, &size, &type);
+        size = sizeof port;
+        if (r == 0) r = addr->lpVtbl->GetComponentByName(addr, DPNA_KEY_PORT, &port, &size, &type);
+        addr->lpVtbl->Release(addr);
+    }
+    host[63] = 0;
+    e->known = r == 0 && rs_ipv4((const uint16_t *)host, e->ip) && port;
+    e->port[0] = (uint8_t)(port >> 8);
+    e->port[1] = (uint8_t)port;
+    logf_("link_fix: player %#lx: %s (%#lx)", e->id, e->known ? "address known" : "address unknown, always gets all copies", r);   /* not the address: people post their logs */
+}
+
+/* How each player's line is doing. DirectPlay is asked without the lock: its threads hold its own locks when they come to hk_sendto. */
+static void look(void)
+{
+    static peer_t now_[PEERS];
+    static int lines;
+    struct IDirectPlay8Peer *p = dplay_peer();
+    DPNID id[PEERS];
+    DWORD n = PEERS;
+    int m = 0;
+    if (!p || p->lpVtbl->EnumPlayersAndGroups(p, id, &n, DPNENUM_PLAYERS) != 0) n = 0;
+    for (DWORD i = 0; i < n; i++) {
+        DPN_CONNECTION_INFO c = { .dwSize = sizeof c };
+        if (p->lpVtbl->GetConnectionInfo(p, id[i], &c, 0) != 0) continue;       /* ourselves */
+        peer_t *e = &now_[m++];
+        int k = 0;
+        while (k < peers && peer[k].id != id[i]) k++;
+        if (k < peers) *e = peer[k];
+        else { *e = (peer_t){ .id = id[i], .copies = copies }; find_address(p, e); }
+        int was = e->copies;
+        e->copies = ad_look(&e->a, now_ms(), c.dwRoundTripLatencyMS, c.dwPacketsRetried + c.dwPacketsDropped, copies);
+        if (was && !e->copies) stopped++;
+        if (e->copies != was && lines < 200) {
+            lines++;
+            logf_("link_fix: player %#lx: %d -> %d copies; round trip %lu ms, usual %.0f, repeats %lu", id[i], was, e->copies, c.dwRoundTripLatencyMS,
+                  ad_usual(&e->a), c.dwPacketsRetried + c.dwPacketsDropped);
+        }
+        if (g_tel) fprintf(g_tel, "C,%.3f,%u,%lx,%lu,%.0f,%lu,%d\n", now_ms(), sim_ms(), id[i], c.dwRoundTripLatencyMS, ad_usual(&e->a),
+                           c.dwPacketsRetried + c.dwPacketsDropped, e->copies);
+    }
+    EnterCriticalSection(&lock);
+    memcpy(peer, now_, (size_t)m * sizeof peer[0]);
+    peers = m;
     LeaveCriticalSection(&lock);
 }
 
@@ -72,7 +149,7 @@ static int WSAAPI hk_sendto(SOCKET s, LPWSABUF bufs, DWORD n, LPDWORD sent, DWOR
             len += bufs[i].len;
         }
         EnterCriticalSection(&lock);
-        rs_sent(&rs, now_ms(), s, b, (int)len, to, to_len, copies, copy_ms);
+        if (rs_wanted(b, (int)len)) rs_sent(&rs, now_ms(), s, b, (int)len, to, to_len, copies_for(to), copy_ms);
         LeaveCriticalSection(&lock);
     }
     return o_sendto(s, bufs, n, sent, flags, to, to_len, ov, done);
@@ -113,8 +190,9 @@ static void short_pauses(void)
 
 static void tick(void)
 {
-    static double next;
+    static double next, next_look;
     send_copies();
+    if (now_ms() >= next_look) { next_look = now_ms() + AD_EVERY; look(); }
     if (now_ms() < next) return;
     next = now_ms() + 1000;
     find_dpnet();
@@ -140,8 +218,8 @@ static const char *init(const char *ini)
 
 static void fix_exit(void)
 {
-    logf_("link_fix: copies sent %u (%u failed), left out: too late %u, over budget %u, queue full %u", rs.copied, send_failed, rs.late,
-          rs.over_budget, rs.full);
+    logf_("link_fix: copies sent %u (%u failed), left out: too late %u, over budget %u, queue full %u; stopped %u times; packets to an address no player has %u", rs.copied,
+          send_failed, rs.late, rs.over_budget, rs.full, stopped, elsewhere);
 }
 
 const fix_t fix_link = { "link_fix", init, tick, fix_exit };

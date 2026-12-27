@@ -7,7 +7,7 @@
  *   place x y z    put the local player there, keeping its facing (no "does it fit" check)
  *   port n         host or join on UDP port n instead of 5198 (before the lobby; tools/qa/relay.py: the relay sits on 5198's place)
  *   caps [r i d]   log DirectPlay's send settings; first set dwNumSendRetries r, dwMaxSendRetryInterval i (ms), dwDropThresholdRate d (%)
- *   copies n ms    link_fix: n copies of each packet, ms apart (0: none), instead of the ini's
+ *   copies n ms    link_fix: n copies of each packet, ms apart (0: none), instead of the ini's; what link_fix learned about the players' lines is forgotten
  *   conn           log each player's connection as DirectPlay sees it
  *   restore        un-minimize the game window without activating it
  *   status         write qa_status.txt

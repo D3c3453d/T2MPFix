@@ -55,11 +55,15 @@ lost packet until its own timer repeats it: ~200 ms + 6 × the one-way delay, 0.
 
 | Key | Default | Half | What it does |
 |---|---|---|---|
-| `link_fix` | 1 | sending (`fix_link.c`) | Send each small DirectPlay packet again 20, 60 and 120 ms later, as an exact copy (the receiver drops what it already has, so it needs no mod). Also keep DirectPlay's pauses between repeats at 1 s at most (stock: up to 5 s), so the game goes on soon after an outage. Costs ~4 kB/s more upload per other player |
-| `link_copies` / `link_copy_ms` | 3 / 20 | sending | How many copies (0–3), and when the first one goes |
+| `link_fix` | 1 | sending (`fix_link.c`) | Send each small DirectPlay packet again 20, 60 and 120 ms later, as an exact copy (the receiver drops what it already has, so it needs no mod). Also keep DirectPlay's pauses between repeats at 1 s at most (stock: up to 5 s), so the game goes on soon after an outage. Costs 3–6 kB/s more upload per other player; while the copies themselves fill a slow line, that player gets none, until packets get lost without them (`T2MPFix.log` says when) |
+| `link_copies` / `link_copy_ms` | 3 / 20 | sending | How many copies at most (0–3), and when the first one goes |
 
 Measured on the real transport, a walking player seen by another: at 60 ± 30 ms one way and 2 % loss the avatar stood still for 8–12 % of the
 time without `link_fix` and about 0.1 % with it; at 150 ± 75 ms and 10 % loss, 48 % and 0.3–1 %.
+
+On a slow line of its own the copies stop after a few seconds. From 3 kB/s each way the avatar then stood still for at most 0.3 % of the
+time in 94-second tests, as without `link_fix`; in some of them it was shown up to 0.08 s later. **Below 3 kB/s each way (about a modem) set `link_fix=0`:**
+at 2 kB/s it stood still for 3–61 % of the time with `link_fix` and 1–6 % without, on a line that queues 0.2 s.
 
 The first two halves can be switched independently, but only work together. `recv_fix` only interpolates a player
 whose send rate proves they run `send_fix` (counted from the heartbeats' sequence numbers, so lost packets don't
@@ -207,7 +211,7 @@ check it and publish it.
 - `make -C mod test`: unit tests for the interpolation, the damage rule, the hook selection (and what a DLL detach
   means for the hooks), `send_fix`'s
   decision with the lift speed, `recv_fix`'s sender classification on simulated streams (frame rates, loss,
-  jitter, lifts, stock senders, sequence wrap and restarts), the schedule of the QA network simulator, `link_fix`'s copies, and a hook that fails to enable (host gcc).
+  jitter, lifts, stock senders, sequence wrap and restarts), the schedule of the QA network simulator, `link_fix`'s copies and when it leaves them out, and a hook that fails to enable (host gcc).
 - `python3 -I tools/qa/test_analyze.py`: self-test of the analyzer (path deviation, freeze, sink/float offset, lag,
   rest error, mark windows, heartbeat matching and ghost choice, on lifts the lift desync between the machines
   and the avatar's error in the lift's frame, and the avatar's heading error and heartbeat-mode mismatch: crouch,
@@ -258,6 +262,7 @@ check it and publish it.
 | `mod/src/fix_recv.c` | fix 1, receiving half (`recv_fix`): interpolated placement, a log line when a sender's class changes |
 | `mod/src/fix_link.c` | fix 1, against lost packets (`link_fix`): copies of DirectPlay's packets, short retry pauses |
 | `mod/src/resend.h` | which packets `link_fix` copies, when, and how many bytes that may cost (no engine dependencies, unit tested) |
+| `mod/src/adapt.h` | how many copies each player gets: none while they fill the line (no engine dependencies, unit tested) |
 | `mod/src/fix_steer.c` | fix 2 (`steer_fix`): patch for the stock steering's uninitialized read |
 | `mod/src/fix_players.c` | fix 3 (`max_players`): player cap N+1 |
 | `mod/src/fix_damage.c` | fix 4 (`damage_fix`): damage filter hook |
