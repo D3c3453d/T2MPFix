@@ -149,7 +149,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [`net_delivered_per_s` counts the heartbeats that arrived; a turn that starts inside a batch is held back (2026-12-27, `ed0d714a…`, refine item 3ca)](results/2026-12-27-heartbeats-that-arrived.md)
 - [A turn that starts inside a batch of heartbeats is no longer held back: recv_fix reads the turn rate and the seqs (2026-12-27, `e028019a…`, refine item 5e)](results/2026-12-27-turn-hidden-in-a-batch.md)
 - [A mantling player's avatar goes up and then onto the ledge, no longer through its corner (2026-12-27, `9e94ad8b…`, refine item 3cb)](results/2026-12-27-mantling-seen-remotely.md)
-- [link_fix on a full line: no copies for a player whose line they fill; good from 3 kB/s each way, not below (2026-12-27, `4ccc22fe…`, refine item 9g)](results/2026-12-27-congested-link.md)
+- [link_fix on a full line: no copies for a player whose line they fill; no more freezes from 3 kB/s each way, lag bar missed in places, worse than off below (2026-12-27, `4ccc22fe…`, refine item 9g)](results/2026-12-27-congested-link.md)
 
 ## Stock steering reads uninitialized stack (fixed by `steer_fix`)
 
