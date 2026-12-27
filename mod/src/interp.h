@@ -41,7 +41,7 @@ typedef struct {
     int32_t  relobj;
     double   delay_ms;        /* now - the time on the path shown: the render delay, more while catching up (in a hold: the render delay) */
     int      mode;            /* 0 interp, 1 past the newest (moving on or not), 2 held, 3 single snapshot */
-    int      reported;        /* pos is a snapshot or on the line between two; 0 = a guess (past the newest, or a flight in a gap) */
+    int      reported;        /* pos is a snapshot or on the line between two (in a mantle: up, then over); 0 = a guess (past the newest, or a flight in a gap) */
 } interp_out_t;
 
 /* The engine's warp refuses a place where the avatar's body doesn't fit. Put it there anyway? The avatar's one sphere stays

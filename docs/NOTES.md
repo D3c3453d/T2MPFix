@@ -148,6 +148,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [link_fix: copies of DirectPlay's packets, so a lost one no longer stops the avatar (2026-12-27, `ed0d714a…`, refine item 9f)](results/2026-12-27-link-fix.md)
 - [`net_delivered_per_s` counts the heartbeats that arrived; a turn that starts inside a batch is held back (2026-12-27, `ed0d714a…`, refine item 3ca)](results/2026-12-27-heartbeats-that-arrived.md)
 - [A turn that starts inside a batch of heartbeats is no longer held back: recv_fix reads the turn rate and the seqs (2026-12-27, `e028019a…`, refine item 5e)](results/2026-12-27-turn-hidden-in-a-batch.md)
+- [A mantling player's avatar goes up and then onto the ledge, no longer through its corner (2026-12-27, `9e94ad8b…`, refine item 3cb)](results/2026-12-27-mantling-seen-remotely.md)
 
 ## Stock steering reads uninitialized stack (fixed by `steer_fix`)
 
@@ -239,8 +240,8 @@ one is already covered by lesson 23 and `playbook/methods.md`.
 
 - Remote players on elevators and moving platforms are measured (sections "Lift telemetry" and "send_fix on moving
   terrain": relative heartbeats are interpolated, not stock; v0.3's send_fix fell back to the stock rate there), so
-  are ladders, rope arrows and swimming ("Remote avatars on the test FM"), and the avatar's heading and heartbeat mode
-  ("Heading and mode telemetry"). Mantling, saves/loads, a session over
+  are ladders, rope arrows and swimming ("Remote avatars on the test FM"), mantling (`results/2026-12-27-mantling-seen-remotely.md`), and the
+  avatar's heading and heartbeat mode ("Heading and mode telemetry"). Saves/loads, a session over
   the Internet (network impairment was only simulated in the DLL): the avatar quality is not measured. The test FM now has a zone with known coordinates for
   each, and the local player passes them all (see "Test missions: build and results").
 - Mission changes and fan missions: the host goes mission 1 → 2 → campaign end in the test FM, and clients load the

@@ -1337,8 +1337,85 @@ static void test_nearest_of_three(void)
     CHECK(gb.shown_ms == 2050, "from %.2f, want the guess's own 2050", gb.shown_ms);
 }
 
+/* ---- item 3cb ---- */
+/* A mantle as recorded (ledge 6.0, y as x here): the engine moves the player 3.4 up (and 0.39 on), 1.8 up and one frame later 2.39 on,
+ * each in one frame; a heartbeat goes out every 55 ms, with the push of the legs as its velocity. */
+static snap_t climber(double t, float x, float z, int mode) { return with_mode(mk(t, x, 0, z, 5.5f, 0, 0, 0), mode); }
+static float line_dist(float x, float z, float x0, float z0, float x1, float z1)
+{
+    float dx = x1 - x0, dz = z1 - z0, u = ((x - x0) * dx + (z - z0) * dz) / (dx * dx + dz * dz);
+    u = fminf(fmaxf(u, 0), 1);
+    return hypotf(x - x0 - dx * u, z - z0 - dz * u);
+}
+static void test_mantle(void)
+{
+    static const float P[][2] = { { 2.29f, 3 }, { 2.29f, 3 }, { 2.68f, 6.41f }, { 2.68f, 6.41f }, { 5.07f, 8.22f }, { 5.07f, 8.22f }, { 5.07f, 9.01f } };
+    interp_t b; interp_reset(&b);
+    interp_out_t o;
+    float off = 0, step = 0, was[2] = { 2.29f, 3 };
+    int i = 0, corner = 0;
+    for (double now = 0; now < 500; now += 1) {
+        if (i < 7 && now == i * 55) { snap_t s = climber(now, P[i][0], P[i][1], 10); s.seq = (uint16_t)i++; interp_push(&b, &CFG, &s); }
+        interp_sample(&b, &CFG, now, &o);
+        float x = o.pos[0], z = o.pos[2], d = line_dist(x, z, 2.29f, 3, 2.68f, 6.41f);
+        d = fminf(d, line_dist(x, z, 2.68f, 6.41f, 2.68f, 8.22f));
+        d = fminf(d, line_dist(x, z, 2.68f, 8.22f, 5.07f, 8.22f));
+        d = fminf(d, line_dist(x, z, 5.07f, 8.22f, 5.07f, 9.01f));
+        off = fmaxf(off, d);
+        step = fmaxf(step, hypotf(x - was[0], z - was[1]));
+        corner += hypotf(x - 2.68f, z - 8.22f) < 0.1f;
+        was[0] = x; was[1] = z;
+    }
+    CHECK(off < 0.01f, "a mantle %.3f off the player's way", off);
+    CHECK(corner > 0 && step < 0.09f, "a mantle's corner %d, step %.3f per ms", corner, step);   /* 4.2 in 55 ms, evenly */
+    CHECK(o.pos[0] == 5.07f && o.pos[2] == 9.01f, "a mantle ends at %.2f %.2f", o.pos[0], o.pos[2]);
+}
+
+/* The middle of the stretch from (0, 0, 0) to (x, y, z), 50 ms, modes ma and mn; pushed so that nothing else decides */
+static interp_out_t stretch(float x, float y, float z, int ma, int mn, float t)
+{
+    interp_t b; interp_reset(&b);
+    interp_out_t o;
+    snap_t a = with_mode(mk(1000, 0, 0, 0, 5.5f, 0, 0, 0), ma), n = with_mode(mk(1050, x, y, z, 5.5f, 0, 0, 0), mn);
+    interp_push(&b, &CFG, &a);
+    interp_push(&b, &CFG, &n);
+    interp_sample(&b, &CFG, 1000 + 50 * t + interp_delay(&b, &CFG), &o);
+    return o;
+}
+static void test_mantle_or_straight(void)
+{
+#define AT(o, x, y, z) (fabsf((o).pos[0] - (x)) < 0.01f && fabsf((o).pos[1] - (y)) < 0.01f && fabsf((o).pos[2] - (z)) < 0.01f)
+    interp_out_t o;
+    o = stretch(1.2f, 1.6f, 2, 10, 10, 0.25f); CHECK(AT(o, 0, 0, 1), "mantle, up: %.2f %.2f %.2f", o.pos[0], o.pos[1], o.pos[2]);
+    o = stretch(1.2f, 1.6f, 2, 10, 10, 0.75f); CHECK(AT(o, 0.6f, 0.8f, 2), "mantle, over: %.2f %.2f %.2f", o.pos[0], o.pos[1], o.pos[2]);
+    CHECK(o.mode == 0 && o.reported, "a mantle's way: mode %d reported %d", o.mode, o.reported);
+    o = stretch(1.2f, 1.6f, 2, 10, 0, 0.25f); CHECK(AT(o, 0, 0, 1), "the mantle's end is hidden: %.2f %.2f %.2f", o.pos[0], o.pos[1], o.pos[2]);
+    CHECK(o.vel[0] == 5.5f, "a mantle's velocity %.2f", o.vel[0]);
+    o = stretch(1.2f, 1.6f, 1, 10, 10, 0.25f); CHECK(AT(o, 0, 0, 0.75f), "mantle, 1 up and 2 over: %.2f %.2f %.2f", o.pos[0], o.pos[1], o.pos[2]);
+    o = stretch(1.2f, 1.6f, 2, 10, 6, 0.25f); CHECK(AT(o, 0.3f, 0.4f, 0.5f), "a jump off the ledge: %.2f %.2f %.2f", o.pos[0], o.pos[1], o.pos[2]);
+    /* straight: another mode, a mantle that begins, one that drops off, the drift at the wall while going up */
+    static const int M[] = { 0, 1, 2, 3, 6, 7, 9, 14 };
+    for (int i = 0; i < 8; i++) {
+        o = stretch(1.2f, 1.6f, 2, M[i], 10, 0.25f);
+        CHECK(AT(o, 0.3f, 0.4f, 0.5f), "from mode %d: %.2f %.2f %.2f", M[i], o.pos[0], o.pos[1], o.pos[2]);
+    }
+    o = stretch(1.2f, 1.6f, -2, 10, 10, 0.25f); CHECK(AT(o, 0.3f, 0.4f, -0.5f), "down: %.2f %.2f %.2f", o.pos[0], o.pos[1], o.pos[2]);
+    o = stretch(0.6f, 0.79f, 2, 10, 10, 0.25f); CHECK(AT(o, 0.15f, 0.1975f, 0.5f), "0.992 level: %.2f %.2f %.2f", o.pos[0], o.pos[1], o.pos[2]);
+    o = stretch(0.6f, 0.81f, 2, 10, 10, 0.25f); CHECK(o.pos[0] == 0 && o.pos[1] == 0 && o.pos[2] > 0.6f, "1.008 level: %.2f %.2f %.2f", o.pos[0], o.pos[1], o.pos[2]);
+    /* heartbeats missing in between, on a lift: the same */
+    interp_t b; interp_reset(&b);
+    snap_t a = climber(1000, 0, 0, 10), n = climber(1050, 2, 2, 10);
+    a.relobj = n.relobj = 5; n.seq = 2;
+    interp_push(&b, &CFG, &a);
+    interp_push(&b, &CFG, &n);
+    interp_sample(&b, &CFG, 1012.5 + interp_delay(&b, &CFG), &o);
+    CHECK(AT(o, 0, 0, 1) && o.relobj == 5, "a hole on a lift: %.2f %.2f %.2f", o.pos[0], o.pos[1], o.pos[2]);
+}
+
 int main(void)
 {
+    test_mantle();
+    test_mantle_or_straight();
     test_nearest_of_three();
     test_step_at_a_landing();
     test_step_waits_for_the_edge();

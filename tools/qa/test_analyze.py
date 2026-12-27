@@ -241,6 +241,41 @@ check(w['lag_frames'] == 0 and w['path_dev_max'] < 0.05, f"teleport read as moti
       f"lag_ms p95 {w['lag_ms_p95']}, path_dev max {w['path_dev_max']}")
 mid = analyze(sender(hop), receiver(lambda t: lift((20.0, 0.0, 5.0) if 3000 <= t < 3400 else hop(t), 1.5)))
 check(mid['path_dev_max'] > 15, f"an avatar on the teleport line counts as on the path: {mid['path_dev_max']}")
+# o2. (refine item 3cb) a mantle moves the player in one-frame steps (here 5.4 up, then 1.8 up and one frame later 2.39 forward): path, not
+# a teleport. An avatar that glides along them in 48 ms is on the path, one that cuts the corner is off by the cut alone (at most
+# 1.8 x 2.39 / (1.8 + 2.39) = 1.03); the same step in another mode, or one as long sideways, stays a break
+def ledge(t):
+    return (0.0, 0.0, 3.0) if t < 3008 else (0.0, 0.37, 8.41) if t < 3312 else (0.0, 0.37, 10.21) if t < 3328 else (0.0, 2.76, 10.21)
+def along(ts, ps, t):   # straight from point to point
+    i = max(1, min(len(ts) - 1, sum(t >= x for x in ts)))
+    u = min(1.0, max(0.0, (t - ts[i - 1]) / (ts[i] - ts[i - 1])))
+    return tuple(a + (b - a) * u for a, b in zip(ps[i - 1], ps[i]))
+def mantle_run(shown, walk=ledge, mode=lambda t: 10 if 2700 <= t < 4500 else 0):
+    rows = [f"{r},0,0.000,0.000,0.000,16384,{mode(t)}" for t, r in zip(range(0, 8000, 16), L_rows(walk))]
+    return analyze(write(rows), receiver(lambda t: lift(shown(t))))
+P0, P1, P2, P3 = ledge(0), ledge(3100), ledge(3312), ledge(4000)
+glide = lambda t: along((3108, 3156, 3412, 3440, 3480), (P0, P1, P1, P2, P3), t)
+cuts = lambda t: along((3108, 3156, 3412, 3480), (P0, P1, P1, P3), t)
+mg, mc = mantle_run(glide), mantle_run(cuts)
+check(mg['path_dev_max'] < 0.05 and near(mg['sender_travelled'], 5.42 + 1.8 + 2.39, 0.02) and near(mg['path_len_ratio'], 1, 0.01),
+      f"a mantle's step reads as a teleport: {mg['path_dev_max']} {mg['sender_travelled']} {mg['path_len_ratio']}")
+check(0.8 < mc['path_dev_max'] < 1.04, f"the cut corner of a mantle: {mc['path_dev_max']}")
+for why, r in (('not mantling', mantle_run(glide, mode=lambda t: 0)), ('mantling only after it', mantle_run(glide, mode=lambda t: 10 if t >= 3008 else 0)),
+               ('mantling only before it', mantle_run(glide, mode=lambda t: 10 if t < 3008 else 0))):
+    check(r['path_dev_max'] > 2 and near(r['sender_travelled'], 1.8 + 2.39, 0.02), f"a step of 5.4, {why}: {r['path_dev_max']} {r['sender_travelled']}")
+down = lambda t: (0.0, 0.0, 9.0) if t < 3008 else (0.0, 2.0, 3.0)
+sd = mantle_run(lambda t: along((3108, 3156), (down(0), down(4000)), t), down)
+check(sd['path_dev_max'] > 2 and sd['sender_travelled'] == 0, f"a place while mantling is no path: {sd['path_dev_max']} {sd['sender_travelled']}")
+from analyze import load
+def loaded(q, m='10', first='10'):   # the L rows of a step from (0, 0, 3) to q in 18 ms
+    return load(write([f"L,{t}.000,0,1,{x},{y},{z},0,0,0,0,16384,{mo}\r" for t, (x, y, z), mo in ((0, (0, 0, 3), first), (18, q, m))]))[0]
+want = [(6.0 * i, 0.0, 0.2 * i, 3 + 2.1 * i) for i in range(4)]
+got = loaded((0, 0.6, 9.3))
+check(len(got) == 4 and all(near(a, b, 1e-9) for g, w_ in zip(got, want) for a, b in zip(g, w_)), f"a mantle's step in pieces: {got}")
+for q, n in (((0, 0, 9), 4), ((0, 0, 10.5), 4), ((0, 0, 10.6), 2), ((0, 0, -3), 2), ((3.05, 0, 8), 2), ((0, 3.05, 8), 2), ((2.9, 0, 8), 3), ((0, 2.9, 8), 3),
+             ((0, 2.39, 3), 2), ((0, 0, 'inf'), 2)):
+    check(len(loaded(q)) == n, f"a step to {q}: {len(loaded(q))} rows, want {n}")
+check(len(loaded((0, 0, 8), '14')) == len(loaded((0, 0, 8), first='14')) == len(loaded((0, 0, 8), 'x')) == 2, "only between two rows in mode 10")
 # p. an avatar that rests 0.3 short of where the player stopped is not lagging (it read up to 1.5 s: the time since
 # the stop); while the player walks, its 150 ms lag still counts
 # (walk 3 s, stand 3 s, walk: the fitted offset can't absorb a rest offset that holds only during the stand)

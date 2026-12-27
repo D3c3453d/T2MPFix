@@ -137,7 +137,10 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                None) and prints the velocity with 3 decimals, so a velocity under 0.0005 counts as a stop there.
 Teleports: a step of more than TELEPORT (3) units between two of the sender's L rows (a QA place, a teleport trap)
 breaks the true path: path_dev and lag_ms never match the avatar onto the line between its ends, and sender_travelled
-leaves it out (a place is no travel and can't silence "barely moved").
+leaves it out (a place is no travel and can't silence "barely moved"). Not so a mantle's step (refine item 3cb): the engine moves a
+mantling player (mode 10 on both rows) in one-frame steps of up to 5.4 up and 2.4 forward; a rise is path, up to MANTLE_RISE and
+TELEPORT sideways (not in the lift_* metrics). An avatar that takes such a step in one frame still counts as a jump (jumps_gt3, left
+out of path_len_ratio).
 Marks: the sender's M rows `mark X` (bots) and `qa cmd mark X` (testmap.py) open a window labelled X that
 ends at the next mark. The JSON has a `windows` section with the metrics per label (all spans of a label
 together; a freeze across a mark is split between the two windows); --window restricts the top-level
@@ -154,7 +157,9 @@ OFF_NEAR_MIN = 0.25    # a stock-steered avatar must spend this share of the fra
                        # 130 stored runs 0.40..0.89 (it sits 1.5-4 units low for ~12 s after some jumps, so its median height is no measure)
 MOVING = 2.0           # u/s: the true player counts as moving
 TELEPORT = 3.0         # a true-path step longer than this between two L rows is a teleport (QA place, teleport trap):
-                       # a break in the path, not motion
+                       # a break in the path, not motion (but a mantle's step up)
+MANTLE = 10            # the heartbeat mode while mantling, and the most it lifts the player in one frame (5.4 on a ledge 8 high; 10 is too high)
+MANTLE_RISE = 7.5
 FLAG_RELOBJ, FLAG_RELOBJ_CHANGED = 0x400, 0x4
 FLAG_GUARANTEED, FLAG_NO_TURN_RATE = 0x1, 0x2
 TURNING = 50.0         # deg/s over 100 ms: the sender turns (the facing lag is fitted on those frames)
@@ -183,8 +188,9 @@ def load(path):
     S (t, seq, obj, x, y, z, flags, mode, relobj, relobj's world position, vel, turn rate), M (t, text). Telemetry before refine
     item 3b has no relobj, relobj position or velocity: R relobj/relpos and H/S [8:] are then None; before item 6 R
     facing/facing_target/pmode are None (L's heading and mode: load_facing). Older callers use only the leading
-    fields."""
+    fields. A mantle's step longer than TELEPORT is path (docstring): L gets rows along it."""
     L, R, H, S, M = [], [], [], [], []
+    mantling = False
     with open(path, newline='') as f:
         for line in f:
             if not line.endswith('\n'):
@@ -193,7 +199,12 @@ def load(path):
             k = p[0]
             try:
                 if k == 'L':
-                    L.append((float(p[1]), float(p[4]), float(p[5]), float(p[6])))
+                    row = (float(p[1]), float(p[4]), float(p[5]), float(p[6]))
+                    was, mantling = mantling, len(p) > 12 and p[12].strip() == str(MANTLE)
+                    if was and mantling and dist(L[-1][1:3], row[1:3]) <= TELEPORT and 0 < row[3] - L[-1][3] <= MANTLE_RISE:
+                        n, a = int(dist(L[-1][1:], row[1:]) / TELEPORT) + 1, L[-1]
+                        L += [tuple(x + (y - x) * i / n for x, y in zip(a, row)) for i in range(1, n)]
+                    L.append(row)
                 elif k == 'R':
                     R.append(dict(t=float(p[1]), obj=int(p[3]), flags=int(p[4], 16),
                                   before=tuple(map(float, p[5:8])), after=tuple(map(float, p[8:11])),

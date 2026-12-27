@@ -171,10 +171,11 @@ Each fix on its own, with every other fix off:
   moving lift; in our lift runs every frame on the lifts was interpolated. Before, it took up to 10 s, and the
   avatar drifted off a vertical lift (up to ~10 units) and trailed a platform by ~1 unit meanwhile.
 - Ladders, rope arrows and swimming: remote avatars measured on the test FM with all fixes (one run, DLL `818c8ea1…`
-  of 2026-12-09), at most 0.16 off the path (ladder 0.05, rope 0.09).
+  of 2026-12-09), at most 0.16 off the path (ladder 0.05, rope 0.09). Climbing onto ledges (mantling, 2026-12-27): at most
+  0.01 off, 0.44 with 150 ms of delay and 10 % loss (one run); stock 4 to 14.
 - On a connection that loses packets, each lost packet still stops the other players for about half a second (60 ms one way) to a
   second (150 ms): the game's network library waits that long before it goes on (measured on one PC, 2026-12-27; stock too).
-- Not tested yet: mantling, saves/loads, mission changes with clients connected, a session over the Internet
+- Not tested yet: saves/loads, mission changes with clients connected, a session over the Internet
   (loss and delay were simulated, in the DLL or by a relay on one PC).
 - AI and other networked objects still use the stock ghost code.
 - NewDark's own MP limits stay: some missions have completion objectives only the host can do (its release notes).

@@ -21,6 +21,8 @@ static float dist3(const float *a, const float *b)
 #define CATCH_UP 30.0f     /* u/s: an avatar left behind by an outage runs after its player (11 u/s) at this speed */
 #define GRAVITY 32.0f      /* u/s^2 (measured: jumps and walks off an edge alike) */
 #define MODE_JUMP 6
+#define MODE_MANTLE 10
+#define MANTLE_OVER 1.0f   /* a mantling player goes at most 0.6 on at the wall, then 2.39 in one frame onto the ledge (measured) */
 #define TOP_MISS 0.1f      /* a flight whose top or end is this little under a height reached it (rounding, a small step) */
 #define BEND_MAX 1.25f     /* a flight that ends further above its other end was cut short: a ceiling, a wall (recorded jumps
                             * with a turn in the air: up to 1.19) */
@@ -54,9 +56,10 @@ static int airborne(const snap_t *s);
 static int hole(const snap_t *a, const snap_t *n) { return (uint16_t)(n->seq - a->seq) > 1; }
 
 /* The avatar stands on a guess past `last` (or still there), and `s` comes: from which time of the new stretch does it go on? From
- * the point nearest to where it stands: on a stretch that hides an outage the time of the guess can be far on. In the air only the
- * level part is used (interp_push compares the whole distance); with less than STEP_MIN of level way (a vertical fall or jump) the
- * guess keeps its time. Never from later than the time wanted, or a guess that went too far would shorten the delay. */
+ * the point nearest to where it stands (on the straight line, in a mantle too): on a stretch that hides an outage the time of the
+ * guess can be far on. In the air only the level part is used (interp_push compares the whole distance); with less than STEP_MIN of
+ * level way (a vertical fall or jump) the guess keeps its time. Never from later than the time wanted, or a guess that went too far
+ * would shorten the delay. */
 static double guess_on_path(const interp_t *b, const interp_cfg_t *c, const snap_t *last, const snap_t *s)
 {
     interp_out_t o;
@@ -191,6 +194,19 @@ static float height(const interp_cfg_t *c, const snap_t *a, const snap_t *n, flo
     return a_air ? flight_z(a->pos[2], v[2], n->pos[2], t * d, d) : flight_z(n->pos[2], -v[2], a->pos[2], (1 - t) * d, d);
 }
 
+/* A mantle takes the player up in one frame and onto the ledge in the next. Mostly no heartbeat is sent between the two, and the
+ * straight line would cut the corner, through the ledge: from a mantling snapshot a rise comes first, then the way over (not if it
+ * ends in a jump: that one may have done the rise). Returns 1 and the place at share t of that way, or 0: straight. */
+static int mantle(const snap_t *a, const snap_t *n, float t, float pos[3])
+{
+    float up = n->pos[2] - a->pos[2], over = hypotf(n->pos[0] - a->pos[0], n->pos[1] - a->pos[1]);
+    if (a->mode != MODE_MANTLE || n->mode == MODE_JUMP || up <= 0 || over < MANTLE_OVER) return 0;
+    float past = t * (up + over) - up, u = fmaxf(past, 0) / over;      /* past the corner */
+    for (int k = 0; k < 2; k++) pos[k] = a->pos[k] + (n->pos[k] - a->pos[k]) * u;
+    pos[2] = n->pos[2] + fminf(past, 0);
+    return 1;
+}
+
 /* The velocity to go on with past `last`: the part of its velocity along the step from `prev`. The heartbeat's
  * velocity is what the player's legs push, not where they go: along a wall it points into the wall. The step's height counts only if
  * the velocity still goes that way (not after a landing), and not in the air (air_guess() does the height). No step, a turn
@@ -272,9 +288,11 @@ static void state_at(const interp_t *b, const interp_cfg_t *c, double rt, interp
                 o->pos[k] = a->pos[k] + (n->pos[k] - a->pos[k]) * t;
                 o->vel[k] = a->vel[k] + (n->vel[k] - a->vel[k]) * t;
             }
-            float z = height(c, a, n, t);
-            if (fabsf(z - o->pos[2]) > PLACE_MISS) o->reported = 0;   /* a guess too: never placed into a ceiling */
-            o->pos[2] = z;
+            if (!mantle(a, n, t, o->pos)) {
+                float z = height(c, a, n, t);
+                if (fabsf(z - o->pos[2]) > PLACE_MISS) o->reported = 0;   /* a guess too: never placed into a ceiling */
+                o->pos[2] = z;
+            }
             o->heading = lerp_heading(a->heading, n->heading, t);
             o->mode = 0;
             return;
