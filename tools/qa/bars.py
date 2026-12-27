@@ -42,6 +42,9 @@ NET = [   # the mode bars were report-only until item 9a: the old netsim filled 
     ('net_guaranteed_sent', '>=', 5, 'healthy 16 (the walker\'s 10 mode changes and 6 stops): fewer and the next bar proves nothing'),
     ('net_guaranteed_undelivered', '==', 0, 'the netsim never loses a guaranteed heartbeat'),
     ('net_out_of_order', '==', 0, 'the netsim keeps each ghost\'s order (NET_REORDER=1, the stress mode: hundreds)'),
+    ('net_delivered_per_s', '>=', 15.5, 'healthy 16.55-16.69: every one of the 16.6 sent arrives; 10 % lost for good leave 14.9 (the '
+                                        'netsim before item 9eb). Not a test of link_fix: without it 14.7-15.8 at 10 % loss, 16.1-16.2 at 2 % '
+                                        '(late, not lost: the freeze, lag and gap bars fail there)'),
 ]
 FIXED = [
     ('fixed_frames', 'eq', 'frames', 'every frame steered by recv_fix from 2 s into the run'),
@@ -61,6 +64,11 @@ STOCK_RATE = [('heartbeats_per_s', 'range', (0.5, 3), 'a sender without send_fix
 REPORT_FIXED = [
     ('path_dev_before_max', 'R.before, one engine frame after R.after: which one the player sees is Unknown (bars on '
                             'R.after; healthy 0.122-0.200, at 150+-75 ms/10 % up to 0.283)'),
+]
+REPORT_NET = REPORT_FIXED + [
+    ('heartbeats_per_s', 'the frames in which a heartbeat arrived: several in one packet count once (item 3ca: net_delivered_per_s is the '
+                         'bar, hb_gap_moving_max_ms judges the gaps); healthy 12.5-13.4 at 60+-30 ms/2 %, 5.4-6.2 at 150+-75 ms/10 %, '
+                         'without link_fix 10.4 and 2.4'),
 ]
 NO_FALLBACK = [('moving_fallback', '==', 0, 'healthy 0: the walker fits everywhere it walks, so recv_fix never has to place it; before '
                                             'item 5ca 0-2 at 10 % loss, each into a wall')]
@@ -95,7 +103,6 @@ BARS = {
         ('lag_ms_p95', '<', 400, 'healthy 239-243'),
         ('speed_err_p95', '<', 4, 'healthy 2.39-2.71 (session 1: < 4)'),
         ('hb_gap_moving_max_ms', '<', 500, 'healthy 134-211'),
-        ('heartbeats_per_s', '>=', 10, 'healthy 15.8-16.0'),
         ('facing_err_max', '<', 10, 'healthy 3.8-6.4 deg'),
         # the loss stutter (refine item 5b; before it, DLLs to d218d033: frozen 1.12-1.52 %)
         ('frozen_moving_pct', '<', 0.8, 'healthy 0-0.16 %'),
@@ -126,9 +133,8 @@ BARS = {
         ('speed_err_p95', '<', 5.5, 'healthy 4.49-4.85: the jitter of the receive times'),
         ('lag_ms_p95', '<', 700, 'healthy 419-437'),
         ('hb_gap_moving_max_ms', '<', 800, 'healthy 227-416, once 661; two round trips: ~730'),
-        ('heartbeats_per_s', '>=', 4.5, 'healthy 5.3-6.2, also on the real transport (all 16.4 sent arrive, but ~6.5 packets/s carry them and a '
-                                        'packet counts once); without link_fix 2.4 (>= 8 until item 9f: from a gentler netsim)'),
-        ('facing_err_max', '<', 15, 'healthy 4.9-9.3 deg'),
+        ('facing_err_max', '<', 15, 'healthy 4.9-9.3 deg; 13.2 and 19.8 when a turn\'s start hides in a batch of heartbeats: a defect '
+                                    'of recv_fix (refine item 5e), not of the run'),
         ('mode_lag_ms_max', '<', 1000, 'healthy 235-551, once 797; two round trips: 150 + 75 + 2 x 300 + ~40 ms = 865')]),
     'send_only': merged(COMMON, LOCAL_MODE, SEND_FIX, [
         ('heartbeats_per_s', '>=', 10, 'send_fix on the sender: healthy 16.6'),
@@ -145,8 +151,8 @@ BARS = {
 REPORT = {
     'stock': [], 'send_only': [], 'recv_only': [], 'steer_only': [], 'mixed': [],
     'fixed': REPORT_FIXED,
-    'fixed_net60': REPORT_FIXED,
-    'fixed_net150': REPORT_FIXED,
+    'fixed_net60': REPORT_NET,
+    'fixed_net150': REPORT_NET,
 }
 
 
@@ -180,9 +186,10 @@ def line(name, r):
     def g(k, f='{}'):
         x = r.get(k)
         return '-' if x is None else f.format(x)
+    arrived = f"delivered/s {r['net_delivered_per_s']} " if r.get('net_delivered_per_s') is not None else ''   # netsim runs only
     return (f"{name:28s} travelled {g('sender_travelled', '{:.1f}')} path_dev p95 {g('path_dev_p95')} max "
             f"{g('path_dev_max')} lag p95 {g('lag_ms_p95', '{:.0f}')} freeze {g('freeze_max_ms')} hb/s "
-            f"{g('heartbeats_per_s')} fixed {g('fixed_frames')}/{g('frames')} missing {g('avatar_missing_ms')} ms")
+            f"{g('heartbeats_per_s')} {arrived}fixed {g('fixed_frames')}/{g('frames')} missing {g('avatar_missing_ms')} ms")
 
 
 def main(args):

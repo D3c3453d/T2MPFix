@@ -146,6 +146,7 @@ Each file has the method, the numbers and what is Observed, Derived or Unknown. 
 - [What the game's real transport does with a lost packet: the sender stops for 0.5–1.1 s (2026-12-27, `11718578…`, refine item 9ea)](results/2026-12-27-real-transport-under-loss.md)
 - [The netsim is a DirectPlay link per player and matches the real one; the fixed avatar misses the net bars on it (2026-12-27, `6082861e…`, refine item 9eb)](results/2026-12-27-netsim-models-the-link.md)
 - [link_fix: copies of DirectPlay's packets, so a lost one no longer stops the avatar (2026-12-27, `ed0d714a…`, refine item 9f)](results/2026-12-27-link-fix.md)
+- [`net_delivered_per_s` counts the heartbeats that arrived; a turn that starts inside a batch is held back (2026-12-27, `ed0d714a…`, refine item 3ca)](results/2026-12-27-heartbeats-that-arrived.md)
 
 ## Stock steering reads uninitialized stack (fixed by `steer_fix`)
 

@@ -112,7 +112,10 @@ Metrics (units are Dark units, roughly 1 ft; times in ms):
                flushed: its ghost was removed or changed owner | ignored: it has no ghost), message (full norm terse mini obj rot ai), guaranteed (0|1), ms since it
                arrived, flags (hex, -1: the message carries none)). H rows can't show this: two heartbeats delivered in
                one frame log one H row, and a late one that the engine takes only its mode from never becomes the newest.
-               net_delivered / net_dropped / net_flushed count the ghost's rows in the window, net_delay_ms p50/max the
+               net_delivered / net_dropped / net_flushed count the ghost's rows in the window; net_delivered_per_s the heartbeats that
+               arrived per second of it, each once (another delivery of its seq within NET_LATE is a copy), where heartbeats_per_s
+               counts the frames in which one or more did (H rows; all there is without netsim); a backlog let go counts where it
+               arrives, so a short window can show more than was sent; net_delay_ms p50/max the
                time the delivered ones were held. net_guaranteed_sent: the sender's S rows with flags & GUARANTEED
                (0x805: bit 0 goes as a NormHB, 0x804 as a FullHB, both guaranteed), without the last NET_SETTLE ms of the
                receiver's telemetry and the flushed ones; net_guaranteed_undelivered those whose seq has no delivered row after the send
@@ -309,16 +312,18 @@ def outage_metrics(L, Lt, rows, off, outages, t0, t1):
     return out
 
 
-def net_metrics(S, D, t_end, inside, settle=NET_SETTLE):
+def net_metrics(S, D, t_end, inside, settle=NET_SETTLE, seconds=None):
     """The net_* metrics (docstring): S the sender's S rows, D the ghost's D rows (load_net) in delivery order, t_end the
-    end of the receiver's telemetry, inside(t) the window. {} without D rows (no netsim, or a DLL before item 9a)."""
+    end of the receiver's telemetry, inside(t) the window, seconds its length. {} without D rows (no netsim, or a DLL before item 9a)."""
     if not D:
         return {}
-    got, older, last, gone = {}, [], None, {}
+    got, older, last, gone, new = {}, [], None, {}, []
     for d in D:
         if d[3] == 'flushed':
             gone.setdefault(d[2], []).append(d[0])
         if d[3] == 'delivered':
+            if d[2] not in got or d[0] - got[d[2]][-1] > NET_LATE:
+                new.append(d[0])
             got.setdefault(d[2], []).append(d[0])
             if last is not None and not 0 < (d[2] - last) % 65536 < 32768:
                 older.append(d[0])
@@ -330,7 +335,8 @@ def net_metrics(S, D, t_end, inside, settle=NET_SETTLE):
     Dw = [d for d in D if inside(d[0])]
     held = [d[6] for d in Dw if d[3] == 'delivered']
     return {
-        'net_delivered': len(held), 'net_dropped': sum(d[3] == 'dropped' for d in Dw),
+        'net_delivered': len(held), 'net_delivered_per_s': round(sum(map(inside, new)) / seconds, 2) if seconds else None,
+        'net_dropped': sum(d[3] == 'dropped' for d in Dw),
         'net_flushed': sum(d[3] == 'flushed' for d in Dw),
         'net_delay_ms_p50': rnd(pct(held, 0.5), 0), 'net_delay_ms_max': rnd(max(held, default=float('nan')), 0),
         'net_guaranteed_sent': len(sent), 'net_guaranteed_undelivered': sum(x is None for x in took),
@@ -855,6 +861,11 @@ def facing_metrics(fr, keep, rows, facing, inside, all_rows):
     return out
 
 
+def window_seconds(t0, t1, spans=None):
+    """The length of [t0, t1], or of what spans [(t_from, t_to)] cover of it."""
+    return (sum(min(b, t1) - max(a, t0) for a, b in spans if b > t0 and a < t1) if spans is not None else t1 - t0) / 1000
+
+
 def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facing=None):
     """Metrics over the frames in [t0, t1], or only inside spans [(t_from, t_to)] when given."""
     def inside(t):
@@ -863,7 +874,7 @@ def summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, spans=None, lift=None, facin
     F = [f for f, k in zip(fr, keep) if k]
     if not F:
         return {'error': 'no frames in this window'}
-    dur = (sum(min(b, t1) - max(a, t0) for a, b in spans if b > t0 and a < t1) if spans is not None else t1 - t0) / 1000
+    dur = window_seconds(t0, t1, spans)
     path_dev = [f['path_dev'] for f in F]
     lag_err = [f['lag_err'] for f in F]
     lags = [f['lag_ms'] for f in F if f['lag_ms'] is not None]
@@ -1025,8 +1036,9 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     D = [d for d in load_net(receiver) if d[1] == ghost]
     outages = load_outages(receiver)
     settle = NET_SETTLE + max((min(b, own1) - a for _, a, b in outages), default=0)
-    def net(inside):
-        return net_metrics(S, D, own1, lambda t: t0 <= t <= t1 and inside(t), settle)
+    def net(spans_):
+        inside = in_spans(spans_)
+        return net_metrics(S, D, own1, lambda t: t0 <= t <= t1 and inside(t), settle, window_seconds(t0, t1, spans_))
     pairs = match_heartbeats([s for s in S if t0 - 5000 <= s[0] <= t1], [h for h in H if t0 <= h[0] <= t1])
     zs = [h[5] - s[5] for s, h in pairs if not (s[6] | h[6]) & FLAG_RELOBJ]
     zoff = statistics.median(zs) if len(zs) >= 5 else ZOFF
@@ -1061,7 +1073,7 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     if windows:
         wanted = [(a, b) for lab, a, b in spans if lab in windows]
     in_spans = lambda spans_: lambda t: spans_ is None or any(a <= t < b for a, b in spans_)
-    out = summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, wanted, lift, facing) | net(in_spans(wanted))
+    out = summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, wanted, lift, facing) | net(wanted)
     if windows and not wanted:
         out = {'error': f'no marks {sorted(windows)} in the sender telemetry'}
     out.update({
@@ -1082,7 +1094,7 @@ def analyze(sender, receiver, t_from=None, t_to=None, windows=None):
     if labels:
         of = {lab: [(a, b) for l2, a, b in spans if l2 == lab] for lab in labels}
         out['windows'] = {lab: summarize(fr, L, Lt, rows, H, S, pairs, t0, t1, of[lab], lift, facing)
-                          | net(in_spans(of[lab])) for lab in labels}
+                          | net(of[lab]) for lab in labels}
     if 'path_dev_max' in out:
         rest = [w.get('path_dev_max') for lab, w in out.get('windows', {}).items() if lab != 'jump']
         rest = [x for x in rest if x is not None]

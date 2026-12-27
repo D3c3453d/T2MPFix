@@ -704,6 +704,7 @@ check((n['net_guaranteed_sent'], n['net_guaranteed_undelivered'], n['net_out_of_
       f"four guaranteed in the window (seq 10 is before it), all delivered in order: {n}")
 check(n['net_delivered'] == 60 and n['net_dropped'] == 0 and near(n['net_delay_ms_p50'], 150, 1)
       and near(n['net_guaranteed_ms_max'], 150, 1), f"counts and delays of a healthy run: {n}")
+check(near(n['net_delivered_per_s'], 10, 0.15), f"one heartbeat per 100 ms arrives: {n['net_delivered_per_s']}")
 check(net_run()['net_guaranteed_sent'] == 2, "the receiver's last 5 s (it ends at 8050) don't judge: only seqs 25 and 30")
 n = net_run(drop=(26, 30), r_end=13500)
 check(n['net_dropped'] == 2 and n['net_guaranteed_undelivered'] == 1, f"a dropped guaranteed one is undelivered: {n}")
@@ -755,6 +756,29 @@ check((w['net_guaranteed_sent'], w['net_guaranteed_undelivered'], w['net_flushed
       f"flushed with its ghost (the sender left): not undelivered: {w}")
 w = net_metrics([sn(100, 2)], [ev(50, 2, 'flushed')], 99999, yes)
 check(w['net_guaranteed_undelivered'] == 1, f"an earlier flush of the same seq excuses nothing: {w}")
+# w2. (refine item 3ca) net_delivered_per_s counts the heartbeats that arrived, heartbeats_per_s the frames in which some did
+five = [(500 * (q // 5) + 650, q) for q in fl]     # five at a time, in one frame: one H row, of the newest
+n = analyze(sender(extra=sends(fl)), receiver(lambda t: lift(path(max(0, t - 150))), [D(t, q) for t, q in five] +
+            [hb('H', t, 2, q, lift(path(100 * q)), fl[q]) for t, q in five if q % 5 == 4] + ["M,13500.000,0,quit"]))
+check(near(n['net_delivered_per_s'], 10, 0.5) and near(n['heartbeats_per_s'], 2, 0.3),
+      f"five per frame: {n['net_delivered_per_s']} arrive, {n['heartbeats_per_s']} frames")
+def per_s(D_, inside=yes, seconds=2.0): return net_metrics([], D_, 1e6, inside, seconds=seconds)['net_delivered_per_s']
+check(per_s([ev(1, 1), ev(2, 2), ev(3, 3), ev(4, 4, 'dropped'), ev(5, 5, 'flushed'), ev(6, 6, 'ignored')]) == 1.5, "only the delivered ones")
+check(per_s([ev(1, 1), ev(2, 1), ev(3, 2), ev(60001, 1)]) == 1.0, "a copy of a heartbeat that arrived is not another one")
+check(per_s([ev(1, 1), ev(60002, 1)]) == 1.0, "more than NET_LATE later the seq is another heartbeat's")
+check(per_s([ev(1, 1), ev(50000, 1), ev(100000, 1)]) == 0.5, "each copy against the last one of its seq")
+check(per_s([ev(1, 1), ev(2000, 1), ev(2001, 2)], lambda t: t >= 1000) == 0.5, "a copy inside the window of one delivered before it")
+check(per_s([ev(0, 1), ev(60000, 1)]) == 0.5, "exactly NET_LATE later it is still a copy")
+check(per_s([ev(1, 1)], seconds=8.0) == 0.12 and net_metrics([], [ev(1, 1)], 9999, yes)['net_delivered_per_s'] is None, "two decimals; no length, no rate")
+from analyze import window_seconds
+check(window_seconds(1000, 5000, [(0, 2000), (4000, 9000)]) == 2.0 and window_seconds(1000, 5000) == 4.0 and window_seconds(1000, 5000, []) == 0
+      and window_seconds(1000, 5000, [(0, 500), (2000, 3000), (9000, 9500)]) == 1.0, "window_seconds clips the spans to the run")
+check(net_run(extra=[D(2000, 900, 'dropped'), D(7984, 901, 'dropped')], r_end=13500)['net_dropped'] == 2, "the run's first and last moment count")
+check(per_s([ev(1, 1, 'dropped')]) == 0 and per_s([ev(1, 1)], seconds=0) is None and per_s([ev(1, 1)], seconds=None) is None, "none arrived: 0; no window: None")
+check('net_delivered_per_s' not in good, "no D rows: no net_delivered_per_s (its bar fails)")
+check(near(wb['net_delivered_per_s'], 10, 0.01) and near(wa['net_delivered_per_s'], 10, 0.3)
+      and wa['net_delivered_per_s'] == m3['windows']['a']['net_delivered_per_s'],
+      f"per second of the window, not of the run: {wb['net_delivered_per_s']} {wa['net_delivered_per_s']}")
 # x. (refine item 7b) flag bit 0 (guaranteed, accepted late) on the sender's stops, relobj changes and turn ends
 from analyze import load, bit0_metrics
 def sv(t, seq, vel, flags=0x18, ang=0, obj=1, rel=0, cols=True):

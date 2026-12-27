@@ -144,12 +144,12 @@ CASES = {
     'receiver quits at 50 s': ('fixed', dict(own_end=50000), {'seconds'}),
 }
 
-HEALTHY = {  # one stored run per scenario (2026-12-10, d87924d3; net60 and net150: 2026-12-20, item 5b's DLL), the bars' metrics only;
+HEALTHY = {  # one stored run per scenario (2026-12-10, d87924d3; net60 and net150: the regress of 2026-12-27 on ed0d714a, link_fix), the bars' metrics only;
     # stops_*: the regress of 2026-12-15 on item 7b's DLL (the older ones send every stop without bit 0)
     'stock': {'avatar_missing_ms': 0, 'facing_err_max': 18.5, 'fixed_frames': 0, 'frames': 6468, 'freeze_max_ms': 2263, 'ghost_by': 'heartbeat seq', 'heartbeats_per_s': 1.3, 'mode_lag_ms_max': 22.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'path_dev_max': 7.622, 'path_len_ratio': 1.186, 'r_gap_max_ms': 44, 'rest_err_max': 1.142, 'rest_stops': 7, 'seconds': 71.7, 'warnings': []},
     'fixed': {'avatar_missing_ms': 0, 'facing_err_max': 4.8, 'fixed_frames': 6493, 'frames': 6493, 'frames_off_path_gt1': 0, 'freeze_max_ms': 0, 'frozen_moving_pct': 0.0, 'ghost_by': 'heartbeat seq', 'hb_gap_moving_max_ms': 69, 'heartbeats_per_s': 16.6, 'jumps_gt3': 0, 'lag_ms_p95': 114.0, 'mode_lag_ms_max': 22.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'moving_fallback': 0, 'moving_frames': 4209, 'moving_interpolated': 4209, 'path_dev_before_max': 0.131, 'path_dev_max': 0.074, 'path_len_ratio': 1.0, 'r_gap_max_ms': 32, 'rest_err_max': 0.046, 'rest_stops': 7, 'rest_stops_off': 0, 'seconds': 71.7, 'speed_err_p95': 0.53, 'stops_sent': 6, 'stops_unguaranteed': 0, 'warnings': []},
-    'fixed_net60': {'avatar_missing_ms': 0, 'facing_err_max': 6.4, 'fixed_frames': 6464, 'frames': 6464, 'frames_off_path_gt1': 0, 'freeze_max_ms': 11, 'frozen_moving_pct': 0.12, 'ghost_by': 'heartbeat seq', 'hb_gap_moving_max_ms': 157, 'heartbeats_per_s': 15.9, 'jumps_gt3': 0, 'lag_ms_p95': 241.0, 'mode_lag_ms_max': 175.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'moving_extrapolated': 2, 'moving_fallback': 0, 'moving_held': 0, 'net_guaranteed_sent': 16, 'net_guaranteed_undelivered': 0, 'net_out_of_order': 0, 'path_dev_before_max': 0.131, 'path_dev_max': 0.096, 'path_len_ratio': 1.003, 'r_gap_max_ms': 36, 'rest_err_max': 0.046, 'rest_stops': 7, 'rest_stops_off': 0, 'seconds': 71.7, 'speed_err_p95': 2.64, 'stops_sent': 6, 'stops_unguaranteed': 0, 'warnings': []},
-    'fixed_net150': {'avatar_missing_ms': 0, 'extrap_gap_max': 9, 'extrap_short_gap': 0, 'facing_err_max': 5.5, 'fixed_frames': 6485, 'frames': 6485, 'frames_off_path_gt1': 0, 'freeze_max_ms': 42, 'frozen_moving_pct': 0.2, 'ghost_by': 'heartbeat seq', 'hb_gap_moving_max_ms': 327, 'heartbeats_per_s': 11.7, 'jumps_gt3': 0, 'lag_ms_p95': 430.0, 'mode_lag_ms_max': 436.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'moving_fallback': 0, 'moving_held': 2, 'net_guaranteed_sent': 16, 'net_guaranteed_undelivered': 0, 'net_out_of_order': 0, 'path_dev_before_max': 0.489, 'path_dev_max': 0.482, 'path_dev_max_no_jump': 0.193, 'path_dev_p95': 0.012, 'path_len_ratio': 1.008, 'r_gap_max_ms': 35, 'rest_err_max': 0.043, 'rest_stops': 7, 'rest_stops_off': 0, 'seconds': 71.7, 'speed_err_p95': 4.69, 'stops_sent': 6, 'stops_unguaranteed': 0, 'warnings': []},
+    'fixed_net60': {'avatar_missing_ms': 0, 'facing_err_max': 4.5, 'fixed_frames': 6484, 'frames': 6484, 'frames_off_path_gt1': 0, 'freeze_max_ms': 0, 'frozen_moving_pct': 0.0, 'ghost_by': 'heartbeat seq', 'hb_gap_moving_max_ms': 193, 'heartbeats_per_s': 12.7, 'jumps_gt3': 0, 'lag_ms_p95': 322.0, 'mode_lag_ms_max': 173.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'moving_extrapolated': 1, 'moving_fallback': 0, 'moving_held': 0, 'net_delivered_per_s': 16.6, 'net_guaranteed_sent': 16, 'net_guaranteed_undelivered': 0, 'net_out_of_order': 0, 'path_dev_before_max': 0.153, 'path_dev_max': 0.188, 'path_len_ratio': 1.001, 'r_gap_max_ms': 32, 'rest_err_max': 0.049, 'rest_stops': 7, 'rest_stops_off': 0, 'seconds': 71.7, 'speed_err_p95': 3.08, 'stops_sent': 6, 'stops_unguaranteed': 0, 'warnings': []},
+    'fixed_net150': {'avatar_missing_ms': 0, 'extrap_gap_max': 9, 'extrap_short_gap': 0, 'facing_err_max': 9.3, 'fixed_frames': 6468, 'frames': 6468, 'frames_off_path_gt1': 0, 'freeze_max_ms': 116, 'frozen_moving_pct': 0.08, 'ghost_by': 'heartbeat seq', 'hb_gap_moving_max_ms': 438, 'heartbeats_per_s': 5.8, 'jumps_gt3': 0, 'lag_ms_p95': 566.0, 'mode_lag_ms_max': 480.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'moving_fallback': 0, 'moving_held': 6, 'net_delivered_per_s': 16.59, 'net_guaranteed_sent': 16, 'net_guaranteed_undelivered': 0, 'net_out_of_order': 0, 'path_dev_before_max': 0.268, 'path_dev_max': 0.3, 'path_dev_max_no_jump': 0.3, 'path_dev_p95': 0.029, 'path_len_ratio': 1.004, 'r_gap_max_ms': 35, 'rest_err_max': 0.048, 'rest_stops': 7, 'rest_stops_off': 0, 'seconds': 71.7, 'speed_err_p95': 4.26, 'stops_sent': 6, 'stops_unguaranteed': 0, 'warnings': []},
     'send_only': {'avatar_missing_ms': 0, 'facing_err_max': 3.4, 'fixed_frames': 0, 'frames': 6476, 'ghost_by': 'heartbeat seq', 'heartbeats_per_s': 16.6, 'mode_lag_ms_max': 20.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'path_len_ratio': 1.116, 'r_gap_max_ms': 29, 'rest_err_max': 0.58, 'rest_stops': 7, 'seconds': 71.6, 'stops_sent': 6, 'stops_unguaranteed': 0, 'warnings': []},
     'recv_only': {'avatar_missing_ms': 0, 'facing_err_max': 18.8, 'fixed_frames': 0, 'frames': 6477, 'ghost_by': 'heartbeat seq', 'heartbeats_per_s': 1.3, 'mode_lag_ms_max': 21.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'path_len_ratio': 1.208, 'r_gap_max_ms': 37, 'rest_err_max': 1.153, 'rest_stops': 7, 'seconds': 71.7, 'warnings': []},
     'steer_only': {'avatar_missing_ms': 0, 'facing_err_max': 18.3, 'fixed_frames': 0, 'frames': 6471, 'ghost_by': 'heartbeat seq', 'heartbeats_per_s': 1.3, 'mode_lag_ms_max': 20.0, 'mode_mismatch_frames': 0, 'mode_missed': 0, 'path_dev_max': 3.01, 'path_len_ratio': 1.168, 'r_gap_max_ms': 27, 'rest_err_max': 0.329, 'rest_stops': 7, 'seconds': 71.7, 'warnings': []},
@@ -164,7 +164,7 @@ _COMMON_BAD = {'seconds': [59.9], 'frames': [lambda h: {'frames': 2999, 'fixed_f
                'facing_err_max': [30]}
 _MODE_BAD = {'mode_mismatch_frames': [1], 'mode_missed': [1], 'mode_lag_ms_max': [60]}
 _NET_BAD = {'mode_mismatch_frames': [1], 'mode_missed': [1], 'net_guaranteed_sent': [4], 'net_guaranteed_undelivered': [1],
-            'net_out_of_order': [1]}
+            'net_out_of_order': [1], 'net_delivered_per_s': [15.49]}
 _STOCK_RATE_BAD = {'heartbeats_per_s': [0.49, 3.01]}
 _FIXED_BAD = {'fixed_frames': [lambda h: h['frames'] - 1], 'path_dev_max': [0.5], 'frames_off_path_gt1': [1],
               'jumps_gt3': [1], 'freeze_max_ms': [300], 'rest_stops_off': [1], 'rest_err_max': [0.2],
@@ -178,13 +178,13 @@ BAD = {
         'facing_err_max': [10], 'moving_interpolated': [lambda h: h['moving_frames'] - 1], 'moving_fallback': [1],
         'frozen_moving_pct': [1]},
     'fixed_net60': _COMMON_BAD | _FIXED_BAD | _SEND_FIX_BAD | _NET_BAD | {
-        'lag_ms_p95': [400], 'speed_err_p95': [4], 'hb_gap_moving_max_ms': [500], 'heartbeats_per_s': [9.99],
+        'lag_ms_p95': [400], 'speed_err_p95': [4], 'hb_gap_moving_max_ms': [500],
         'facing_err_max': [10], 'mode_lag_ms_max': [400],
         'frozen_moving_pct': [0.8], 'moving_fallback': [1], 'moving_held': [11], 'moving_extrapolated': [21]},
     'fixed_net150': _COMMON_BAD | _FIXED_BAD | _SEND_FIX_BAD | _NET_BAD | {
         'path_dev_max': [0.5], 'path_dev_max_no_jump': [0.5], 'path_dev_p95': [0.05], 'frames_off_path_gt1': [1], 'moving_fallback': [1], 'freeze_max_ms': [500],
         'frozen_moving_pct': [3], 'moving_held': [61], 'extrap_gap_max': [12], 'extrap_short_gap': [3], 'speed_err_p95': [5.5],
-        'lag_ms_p95': [700], 'hb_gap_moving_max_ms': [800], 'heartbeats_per_s': [4.49], 'facing_err_max': [15],
+        'lag_ms_p95': [700], 'hb_gap_moving_max_ms': [800], 'facing_err_max': [15],
         'mode_lag_ms_max': [1000]},
     'send_only': _COMMON_BAD | _MODE_BAD | _SEND_FIX_BAD | {'heartbeats_per_s': [9.99], 'fixed_frames': [1]},
     'recv_only': _COMMON_BAD | _MODE_BAD | _STOCK_RATE_BAD | {'fixed_frames': [1]},
@@ -255,6 +255,19 @@ def static_checks():
     check(not {k for sc in ('fixed_net60', 'fixed_net150') for k, _ in bars.REPORT[sc]} &
           {'speed_err_p95', 'frozen_moving_pct', 'moving_held', 'moving_extrapolated', 'extrap_gap_max', 'extrap_short_gap'},
           "the loss stutter has bars (item 5b)")
+    # with loss the heartbeats that arrived are the bar, not the frames in which some did (item 3ca); localhost has no D rows
+    for sc in ('fixed_net60', 'fixed_net150'):
+        ok, _, rep = bars.check(sc, dict(HEALTHY[sc], heartbeats_per_s=2.4))
+        check(ok and ('heartbeats_per_s', 2.4) in [(k, x) for k, x, _ in rep], f"{sc}: heartbeats_per_s is report-only: {rep}")
+        check(bars.check(sc, dict(HEALTHY[sc], net_delivered_per_s=15.5))[0], f"{sc}: 15.5 delivered are enough")
+        check(f"delivered/s {HEALTHY[sc]['net_delivered_per_s']} " in bars.line(sc, HEALTHY[sc]), f"{sc}: the line shows what arrived")
+    check('delivered/s' not in bars.line('fixed', HEALTHY['fixed']) and 'heartbeats_per_s' in {b[0] for b in bars.BARS['fixed']}
+          and 'heartbeats_per_s' not in {k for k, _ in bars.REPORT['fixed']}, "localhost: heartbeats_per_s stays the bar")
+    n150 = HEALTHY['fixed_net150']
+    check('delivered/s 0.0 ' in bars.line('x', dict(n150, net_delivered_per_s=0.0))
+          and 'delivered/s' not in bars.line('x', dict(n150, net_delivered_per_s=None)), "the line: none arrived is shown, unknown is not")
+    check(all('heartbeats_per_s' not in {k for k, _ in bars.REPORT[sc]} for sc in bars.BARS
+              if 'heartbeats_per_s' in {b[0] for b in bars.BARS[sc]}), "a bar or a report-only line, not both")
     many = dict(HEALTHY['fixed_net150'], moving_extrapolated=45)   # the run of 2026-12-22 22:19: 12 long gaps, 0-9 frames each
     check(bars.check('fixed_net150', many)[0], "many long gaps are the network's doing, not a failure")
     check(not {k for sc in bars.REPORT for k, _ in bars.REPORT[sc]} & {'moving_fallback', 'path_dev_max_no_jump'},
