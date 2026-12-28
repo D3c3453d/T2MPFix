@@ -5,7 +5,7 @@
  * it: the packets wait longer, then get dropped (docs/results/2026-12-27-congested-link.md). Neither the round trip nor the losses tell the two
  * apart, so this tries it out, from what DirectPlay reports about the player, a few times a second:
  *  - the round trip stays well above its usual value for seconds, or DirectPlay keeps repeating packets although they had copies: no copies for now;
- *  - packets get lost without them, once the line has settled: they are needed, all back. Should the line get much worse
+ *  - packets get lost without them, once the line has settled and unless it is jammed: they are needed, all back. Should the line get much worse
  *    with them, none again, and longer until the next such try;
  *  - else up by one after two minutes, then the next. If the line is full again: none, and the wait for the next try is twice as long:
  *    without losses the copies are only a precaution, not worth a slower line.
@@ -35,6 +35,9 @@
 #define AD_NEED       2         /* so many repeats ... */
 #define AD_NEED_FULL  4         /* ... (so many if the line looks full: that alone makes for a repeat now and then, and losses alone raise the round trip) ... */
 #define AD_NEED_IN    20000     /* ... in so many ms, without copies: they are needed */
+#define AD_JAM        2         /* ... but not while the average is above so many times what it was before the stop ... */
+#define AD_JAM_BY     400       /* ... + so many ms: then the packets wait in a jam and are repeated for that. Seen where copies helped: at most 508 ms, on
+                                 * lines of 110 to 350; where they came back into their own jam: mostly 650 to 1200 ms, on lines of 85 to 130 */
 #define AD_TRUST      20000     /* the first time "needed" holds, whatever the round trip; then twice as long each time, ... */
 #define AD_TRUST_MAX  80000     /* ... but not so long that the usual round trip is forgotten */
 #define AD_WORSE      1.4       /* ... unless it is this many times what it was, + AD_WORSE_BY ms, or there are too many repeats, both after AD_STEP */
@@ -50,6 +53,7 @@
 typedef struct {
     int copies;
     double since, looked;       /* the first look, 0: none yet; the last one */
+    double clear, jammed;       /* the usual round trip before the copies were stopped; the last look at a jam since */
     double least[2], turned;    /* the least average round trip since `turned` and in the AD_USUAL before it */
     double mean, noise, fine;   /* fine: the last look at which the round trip was within its bounds */
     double stopped, next, wait, tried;              /* no copies since; the next step up; the wait before it; the last step up */
@@ -79,6 +83,12 @@ static inline double ad_most_1(const adapt_t *a) { return ad_far(ad_usual(a)) + 
 
 static inline double ad_later(double a, double b) { return a > b ? a : b; }
 
+/* Without copies the packets wait far longer than before the stop. If that lasts for AD_WAIT, the way may just be longer now. */
+static inline int ad_jam(const adapt_t *a, double now)
+{
+    return !a->copies && a->mean > a->clear * AD_JAM + AD_JAM_BY && now - a->stopped < AD_WAIT;
+}
+
 static inline double ad_twice(double *ms, double most)
 {
     double now = *ms;
@@ -88,6 +98,7 @@ static inline double ad_twice(double *ms, double most)
 
 static inline int ad_stop(adapt_t *a, double now)
 {
+    if (!a->clear || ad_usual(a) < a->clear) a->clear = ad_usual(a);
     a->copies = 0;
     a->trust = 0;
     a->stopped = now;
@@ -129,6 +140,8 @@ static inline int ad_look(adapt_t *a, double now, double rtt, unsigned repeats, 
             if (!a->learned) { a->least[0] = a->least[1] = a->mean; a->turned = now; a->learned = 1; slow = 0; }     /* what the line is like without copies */
             double from = a->stopped + AD_SETTLE - 1000;
             if (now - AD_NEED_IN > from) from = now - AD_NEED_IN;
+            if (ad_jam(a, now)) a->jammed = now;
+            if (from < a->jammed) from = a->jammed;         /* the jam's own repeats */
             if (now >= a->bar && ad_repeats(a, from) >= (slow ? AD_NEED_FULL : AD_NEED)) {
                 a->copies = most;
                 a->was = rtt;
@@ -148,7 +161,7 @@ static inline int ad_look(adapt_t *a, double now, double rtt, unsigned repeats, 
         if (now + 2 * AD_EVERY >= a->trust) a->bar_for = AD_BAR;        /* it held */
         return a->copies;
     } else if (now - a->fine >= AD_LASTS || ad_too_many(a, ad_later(a->tried, now - AD_REPEATS_IN))) {
-        if (a->copies == most && now - a->tried >= AD_PROVEN) a->wait = AD_WAIT;
+        if (a->copies == most && now - a->tried >= AD_PROVEN) { a->wait = AD_WAIT; a->clear = 0; }
         return ad_stop(a, now);
     }
     if (a->copies < most && now >= a->next && !slow) {

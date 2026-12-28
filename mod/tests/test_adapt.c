@@ -377,8 +377,84 @@ static void test_not_before_three_seconds(void)
     CHECK(look(700, 0) == 3 && run(2750, 700, 0) == 3 && look(700, 0) == 0, "nor are three seconds in which nobody looked");
 }
 
+/* Found at 2 kB/s: the packets that waited behind the copies were repeated, and that looked like losses. */
+static void test_repeats_in_a_jam_are_no_losses(void)
+{
+    stop(60000, 330);
+    CHECK(run(100000, 1200, 5000) == 0 && held, "17 times the round trip before the stop: no copies");
+    CHECK(run(15000, 100, 0) == 0 && held, "the jam is over: its repeats don't count");
+    stop(60000, 330);
+    run(60000, 1200, 5000);
+    CHECK(run(30000, 100, 5000) == 3, "the jam is over and packets still get lost: back");
+    stop(60000, 330);
+    CHECK(run(30000, 500, 5000) == 3, "other traffic on a line of 70 ms: 500 ms, and they are needed");
+}
+
+static void test_jam_edge(void)
+{
+    double most = 2 * 70 + 400;
+    stop(60000, 330);
+    CHECK(a.clear > 69.9 && a.clear < 70.1, "before the stop: %g", a.clear);
+    a.clear = 70;
+    a.mean = most;
+    CHECK(!ad_jam(&a, now), "just not a jam");
+    a.mean = most + 0.1;
+    CHECK(ad_jam(&a, now), "just a jam");
+    CHECK(ad_jam(&a, a.stopped + AD_WAIT - 1) && !ad_jam(&a, a.stopped + AD_WAIT), "for 2 minutes");
+    a.copies = 1;
+    CHECK(!ad_jam(&a, now), "with copies it is the full line's business");
+}
+
+/* A way that is much longer from now on, with losses: no copies for 2 minutes, not for ever. */
+static void test_a_jam_for_good(void)
+{
+    stop(60000, 330);
+    CHECK(run(AD_WAIT - 2000, 700, 5000) == 0 && held, "a jam");
+    CHECK(run(15000, 700, 5000) == 3, "no jam");
+}
+
+/* The round trip before a stop is remembered over a return that failed, not over one that held. */
+static void test_what_is_clear(void)
+{
+    stop(60000, 330);
+    CHECK(run(30000, 400, 5000) == 3, "needed at 400 ms");
+    run(12000, 2000, 0);
+    CHECK(a.copies == 0 && a.clear < 71, "it made things worse: still 70 ms, not 400: %d, %g", a.copies, a.clear);
+    stop(60000, 330);
+    run(30000, 400, 5000);
+    CHECK(run(AD_PROVEN + 60000, 400, 0) == 3, "a new way of 400 ms, all copies held");
+    full(2000);
+    CHECK(a.copies == 0 && a.clear > 390 && a.clear < 410, "400 ms is what it is now: %g", a.clear);
+    CHECK(run(60000, 1100, 5000) == 3, "so 1100 isn't a jam");
+    stop(60000, 330);
+    a.least[0] = a.least[1] = 50;
+    a.copies = 3;
+    ad_stop(&a, now);
+    CHECK(a.clear == 50, "a shorter way counts at once: %g", a.clear);
+    a.least[0] = 40; a.least[1] = 45;
+    a.copies = 3;
+    ad_stop(&a, now);
+    CHECK(a.clear == 40, "the newer half minute too: %g", a.clear);
+    /* full again before the copies have proven themselves: what was clear stays */
+    stop(60000, 330);
+    run(30000, 400, 5000);
+    CHECK(run(40000, 400, 0) == 3 && now > a.trust && full(2000) == 0 && a.clear < 71, "needed for a while proves nothing: %d, %g", a.copies, a.clear);
+    stop(60000, 330);
+    a.learned = 1; a.least[0] = a.least[1] = a.mean = 400; a.noise = 2;
+    a.copies = 3; a.tried = now; a.next = 1e18;
+    CHECK(run(60000, 400, 0) == 3 && full(2000) == 0 && a.clear < 71, "not proven: %d, %g", a.copies, a.clear);
+    stop(60000, 330);
+    a.learned = 1; a.least[0] = a.least[1] = a.mean = 400; a.noise = 2;
+    a.copies = 1; a.next = 1e18;
+    CHECK(run(AD_PROVEN + 60000, 400, 0) == 1 && full(2000) == 0 && a.clear < 71, "one copy proves nothing: %d, %g", a.copies, a.clear);
+}
+
 int main(void)
 {
+    test_repeats_in_a_jam_are_no_losses();
+    test_jam_edge();
+    test_a_jam_for_good();
+    test_what_is_clear();
     test_not_before_three_seconds();
     test_a_long_way_may_wander_more();
     test_average_and_noise_speed();

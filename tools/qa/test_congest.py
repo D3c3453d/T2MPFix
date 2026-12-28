@@ -34,6 +34,18 @@ class Bar(unittest.TestCase):
         self.assertEqual(congest.verdict([row(frozen=0.0), row(frozen=20.0)], [row('on', 11.0), row('on', 13.0)]), 'ok')
         self.assertEqual(congest.verdict([row(frozen=0.0), row(frozen=20.0)], [row('on', 12.0), row('on', 13.0)]), 'MISSED: frozen')
 
+    def test_a_stuck_bot_is_no_result(self):
+        a = {'frozen_moving_pct': 0.0, 'lag_ms_p95': 371.0, 'freeze_max_ms': 12, 'jumps_gt3': 0}
+        self.assertEqual(congest.moving(a | {'warnings': []}), (a | {'warnings': []}, False))
+        self.assertEqual(congest.moving({'error': 'x'}), ({'error': 'x'}, False))
+        w = {'warnings': ['sender barely moved: this run proves nothing']}
+        self.assertEqual(congest.moving(a | w), ({'jumps_gt3': 0} | w, True))
+        stuck = row('on', None, None) | {'stuck': True}
+        self.assertEqual(congest.verdict([row(), row()], [stuck, stuck]), 'no data')
+        self.assertEqual(congest.verdict([row(), row()], [stuck, row('on')]), 'ok')
+        self.assertEqual(congest.verdict([row(frozen=None, lag=None) | {'stuck': True}], [row('on')]), 'no data')
+        self.assertEqual(congest.verdict([row(frozen=None, lag=None)], [row('on')]), 'off fails')
+
     def test_table(self):
         good, bad = [row(), row('on')], [row(way='D'), row('on', 30.0, way='D')]
         self.assertTrue(congest.table(good)[1])

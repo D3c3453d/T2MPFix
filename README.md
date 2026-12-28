@@ -61,9 +61,9 @@ lost packet until its own timer repeats it: ~200 ms + 6 × the one-way delay, 0.
 Measured on the real transport, a walking player seen by another: at 60 ± 30 ms one way and 2 % loss the avatar stood still for 8–12 % of the
 time without `link_fix` and about 0.1 % with it; at 150 ± 75 ms and 10 % loss, 48 % and 0.3–1 %.
 
-On a slow line of its own the copies stop after a few seconds. From 3 kB/s each way the avatar then stood still for at most 0.3 % of the
-time in 94-second tests, as without `link_fix`; in some of them it was shown up to 0.08 s later. **Below 3 kB/s each way (about a modem) set `link_fix=0`:**
-at 2 kB/s it stood still for 3–61 % of the time with `link_fix` and 1–6 % without, on a line that queues 0.2 s.
+On a slow line of its own the copies stop after a few seconds. From 4.5 kB/s each way the avatar then moved about as well as without
+`link_fix`. At 3 kB/s it didn't stand still more often, but was shown 0.02–0.15 s later. **Below 3 kB/s each way (about a modem) set `link_fix=0`:**
+at 2 kB/s it stood still for 2–61 % of the time with `link_fix` and 0–6 % without, on a line that queues 0.2 s.
 
 The first two halves can be switched independently, but only work together. `recv_fix` only interpolates a player
 whose send rate proves they run `send_fix` (counted from the heartbeats' sequence numbers, so lost packets don't

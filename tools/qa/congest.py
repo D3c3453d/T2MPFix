@@ -21,6 +21,10 @@ PLANS = {
     'shared': [f'{LINK} rate=64000 queue={q} bg={bg}' for q in (200, 1000) for bg in (48000, 58000, 64000, 70000)],
     'small': [f'{LINK} rate={r} queue=60' for r in RATES[1:4]],
     'loss': [f'{p}{loss}' for p, loss in (('delay=60 jitter=30', ''), ('delay=60 jitter=30', ' loss=2'), ('delay=150 jitter=75', ''), ('delay=150 jitter=75', ' loss=10'))],
+    # what missed the bar with 4ccc22fe (the slowest last: its jam would last into the next phase), and where the copies must come back
+    'missed': [f'{LINK} rate={r} queue=200' for r in (4500, 3000)] + [f'{LINK} rate={r} queue=1000' for r in (6000, 4500, 3000)]
+              + [f'{LINK} rate=64000 queue=1000 bg={bg}' for bg in (48000, 58000)] + [f'{LINK} rate=2000 queue=200'],
+    'helps': [f'{LINK} rate=64000 queue=200 bg={bg}' for bg in (58000, 64000)] + ['delay=60 jitter=30 loss=2', 'delay=150 jitter=75 loss=10'],
     'pilot': [LINK, f'{LINK} rate=4500 queue=200'],
 }
 WORKS = {'frozen': 50, 'lag': 1500}                     # %, ms: beyond either the session with link_fix off is no longer called working
@@ -66,11 +70,19 @@ def phases_of(folder):
                 a = analyze.analyze(*files)
             except Exception as e:                      # hardly any telemetry left: the session broke down
                 a = {'error': repr(e)}
+            a, stuck = moving(a)
             rows.append({'ctl': r['ctl'], 'link': link, 'way': way, 'frozen': a.get('frozen_moving_pct'), 'lag': a.get('lag_ms_p95'),
                          'freeze': a.get('freeze_max_ms'), 'jumps': a.get('jumps_gt3'), 'full': r['full_pct'][way], 'kb': r['kb_per_s'][way],
                          'copies': mean_copies(files[0]),
-                         'dropped': 'error' in a or any(last_row(f) < end - DROPPED_MS for f in files) or a.get('avatar_missing_ms', 0) >= DROPPED_MS, 'error': a.get('error')})
+                         'dropped': 'error' in a or any(last_row(f) < end - DROPPED_MS for f in files) or a.get('avatar_missing_ms', 0) >= DROPPED_MS, 'error': a.get('error'), 'stuck': stuck})
     return rows
+
+
+def moving(a):
+    """analyze.py's result -> (it, False), or (it without the avatar's numbers, True) if the bot got stuck: that says nothing about the line."""
+    if not any('barely moved' in w for w in a.get('warnings') or []):
+        return a, False
+    return {k: v for k, v in a.items() if k not in ('frozen_moving_pct', 'lag_ms_p95', 'freeze_max_ms')}, True
 
 
 def last_row(tel):
@@ -106,6 +118,8 @@ def verdict(off, on):
         return 'no data'
     if len(off) != len(on):
         return 'runs missing'
+    if all(r.get('stuck') for r in off) or all(r.get('stuck') for r in on):
+        return 'no data'
     frozen, lag, gone = median(off, 'frozen'), median(off, 'lag'), sum(r['dropped'] for r in off)
     if sum(r['dropped'] for r in on) > gone:
         return 'MISSED: dropped'

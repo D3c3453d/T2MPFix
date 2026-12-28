@@ -1,6 +1,6 @@
-# link_fix on a full line: its copies are left out for a player whose line they fill (2026-12-27, refine item 9g)
+# link_fix on a full line: its copies are left out for a player whose line they fill (2026-12-27 and 28, refine item 9g)
 
-Old DLL `9e94ad8bed35755e…`, new DLL `4ccc22fe9a3c931e…`. Evidence labels: Observed, Derived, Unknown. Run folders are under `tools/qa/results/` (not in git).
+Old DLL `9e94ad8bed35755e…`, new DLL `4ccc22fe9a3c931e…`, final DLL `2c005c06ef97d0c9…` (the section "Final DLL"). Evidence labels: Observed, Derived, Unknown. Run folders are under `tools/qa/results/` (not in git).
 
 ## The question
 `link_fix` sends every small DirectPlay packet four times (`2026-12-27-link-fix.md`). That hides random loss. Where packets are lost or late because the line is full, the copies could make it worse.
@@ -8,7 +8,7 @@ Old DLL `9e94ad8bed35755e…`, new DLL `4ccc22fe9a3c931e…`. Evidence labels: O
 
 ## How it was measured
 - The relay (`tools/win/relay.ps1`) carries the real packets between two games and limits each direction: `rate` (bytes/s, IP headers included), `queue` (ms the line may hold; what doesn't fit is dropped and counted apart from random loss), `bg` (bytes/s of made-up traffic on the same line).
-- `tools/qa/congest.py run/table`: both players walk, phases of ~94 s, each starting with all copies on; `link_fix=1` against `link_fix=0`, order alternated. 30 ± 5 ms each way unless a row says otherwise.
+- `tools/qa/congest.py run/table`: both players walk, phases of ~94 s, each starting with all copies on; `link_fix=1` against `link_fix=0`, order alternated. A direction whose test bot got stuck and barely moved counts as no data (–). 30 ± 5 ms each way unless a row says otherwise.
 - One direction without copies needs 1.6–1.9 kB/s, with three copies 6.9–7.5 (Observed).
 
 ## Before: the copies break slow lines (Observed, `9e94ad8b`, congest_A_*)
@@ -41,10 +41,10 @@ Losses alone also raise the round trip (294 → 390 ms at 10 % loss, Observed), 
 | 6 | 0.06 / 0 | 0 / 0.05 | 185 / 160 | 163 / 161 | met |
 | 4.5 | 0 / 0.02 | 0.02 / 0 | 199 / 167 | 171 / 166 | met |
 | 3 | 0.06 / 0.21 | 0.11 / 0.02 | 196 / 265 | 274 / 185 | **missed: lag, down** |
-| 2 | 32 / 21 | 3.6 / 2.4 | 1256 / 988 | 511 / 348 | **missed** |
+| 2 | 32 / 14 | 3.6 / – | 1256 / 468 | 511 / – | **missed** (up) |
 | 1.5 | 77 / 58 | 60 / – | | | off fails |
 
-At 2 kB/s the two runs differ a lot: frozen 3 / 14 % and 61 / 28 %. Down with it off at 2 kB/s and down at 1.5 kB/s are one run each (the other gave no value).
+At 2 kB/s the two runs up differ a lot: frozen 3 % and 61 %. In the second, the copies came back 19 s into the phase, at a round trip of 1225 ms (110 before the stop), and stayed for 85 s. Down at 2 and 1.5 kB/s is one run each.
 
 **Queue 1000 ms, one run each:**
 | kB/s each way | frozen %, on | frozen %, off | lag p95 ms, on | lag p95 ms, off | bar |
@@ -54,7 +54,7 @@ At 2 kB/s the two runs differ a lot: frozen 3 / 14 % and 61 / 28 %. Down with it
 | 4.5 | 0 / 0.05 | 0.09 / 0.11 | 167 / 204 | 169 / 168 | **missed: lag, down** (by 2 ms) |
 | 3 | 0 / 0.13 | 0 / 0 | 214 / 262 | 187 / 180 | **missed: lag, down** |
 | 2 | 0.08 / 0.85 | 0.31 / 0.79 | 492 / 519 | 465 / 446 | met |
-| 1.5 | 24 / 9.3 | 2.4 / 0 | 1469 / 641 | 614 / 559 | **missed** |
+| 1.5 | 24 / – | 2.4 / 0 | 1469 / – | 614 / 559 | **missed** (up) |
 
 **Queue 60 ms, one run each** (at these rates it holds less than one large packet): nothing frozen with it on beyond 0.11 % at 6, 4.5 and 3 kB/s. Lag missed at 4.5 up (207 against 168 ms) and 3 down (265 against 185).
 
@@ -68,7 +68,7 @@ At 2 kB/s the two runs differ a lot: frozen 3 / 14 % and 61 / 28 %. Down with it
 | 200, 64 | 9.8 / 6.6 | 28 / 25 | 1135 / 915 | 1464 / 1397 | met |
 | 200, 70 | 2.3 / 11 | 66 / 66 | 625 / 992 | 1507 / 1505 | off fails |
 | 1000, 48 | 0.32 / 0.49 | 0.32 / 0.71 | 491 / 511 | 448 / 402 | **missed: lag, down** |
-| 1000, 58 | 8.4 / 5.4 | 5.9 / 7.4 | 891 / 740 | 767 / 764 | **missed: frozen, up** (2.5 points) |
+| 1000, 58 | 8.4 / 5.4 | 9.8 / 7.4 | 891 / 740 | 987 / 764 | met (up with it off: one run) |
 | 1000, 64 and 70 | 46–96 | 65–92 | | | off fails |
 
 On a short queue full of other traffic the copies help: those losses are like random ones. With the old DLL the 1000 ms rows were 0.7 % at 48, 16 / 12 % at 58 and 74 / 72 % at 64 (one run).
@@ -83,11 +83,36 @@ On a short queue full of other traffic the copies help: those losses are like ra
 
 At 60 ± 30 ms without loss the lag bar is missed up (320 against 228 ms). There the lag p95 is either 223–233 or 308–330 ms in single runs, with `link_fix` on or off and with both DLLs, so this is not put down to the copies.
 
+## Final DLL: a jam's repeats are no losses (Observed, `2c005c06`, congest_G_*)
+The packets that wait behind the copies are repeated too, and that looked like random loss. Now the round trip from before the stop is remembered. While the average is above twice that + 400 ms, repeats don't bring the copies back, for at most 2 minutes after the stop. Where copies helped in earlier runs, the average without them was at most 508 ms.
+
+Replayed on 148 recorded phases, the rule changes 6, all on jammed lines.
+
+**What had missed the bar, four runs each** (up / down, medians; ¹ = one usable run):
+| line | frozen %, on | frozen %, off | lag p95 ms, on | lag p95 ms, off | bar |
+|---|---|---|---|---|---|
+| 4.5 kB/s, queue 200 ms | 0.59 / 2.5 | 0.09 / 0.46 | 332 / 370 | 348 / 423 | met, just (down: 2.0 points) |
+| 3 kB/s, 200 | 0.05 / 0.05 | 0 / 0.04 | 265 / 348 | 232 / 195 | **missed: lag, down** |
+| 6 kB/s, 1000 | 0.05 / 0.03 | 0.05 / 0 | 162 / 163 | 162 / 161 | met |
+| 4.5 kB/s, 1000 | 0.04 / 0 | 0.04 / 0 | 168 / 168 | 168 / 166 | met |
+| 3 kB/s, 1000 | 0.48 / 0.02 | 0.02 / 0.03 | 273 / 211 | 198 / 190 | **missed: lag, up** |
+| 64 kB/s, 1000, other traffic 48 | 0.43¹ / 2.2 | 1.1 / 1.2 | 381¹ / 379 | 335 / 357 | met |
+| 64 kB/s, 1000, other traffic 58 | 3.2¹ / 6.0 | 2.0 / 2.9 | 602¹ / 798 | 567 / 881 | **missed: frozen, down** (3.1 points) |
+| 2 kB/s, 200 | 18¹ / 31 | 1.6 / 1.5 | 1289¹ / 1486 | 424 / 445 | **missed** |
+
+- The first row was each session's first phase. Its lag is about twice that of the 27th's runs, with `link_fix` on and off (cause Unknown).
+- **2 kB/s is not solved.** Down: frozen 2, 25, 37 and 49 % in the four runs. In three of them the copies still came back, 14 to 31 s into the phase, at 290 to 860 ms, for 6 to 58 s. That isn't far enough above the round trip before the stop (175 to 210 ms here, after a phase with other traffic) to tell a jam from losses. In the fourth they stayed away: 2.2 % down, but lag p95 931 ms.
+
+**Random loss** (one run each, up / down, the same phases as on the 27th): 60 ± 30 ms, 2 %: 0.15 / 0.07 %. 150 ± 75 ms, 10 %: 0.93 / 0.54 % (off: 55 / 51 %).
+- If the way jumps from 60 to 150 ms at the moment the 10 % loss begins, the copies stop first and are back after 15 and 29 s: frozen 6.6 / 10 % in that phase (off: 65 / 51 %). In the replay the rule before stops them there as well, and has them back up to 9 s sooner.
+- On a 64 kB/s line with a 200 ms queue the copies still come back and help: 0.7 / 3.4 % against 6.4 / 5.6 % at 58 kB/s of other traffic, 7.0 / 0.7 % against 19 / 13 % at 64.
+
 ## Verdict
 **The bar as set is not met everywhere.**
-- **From 3 kB/s each way, on a line of its own:** the freezes are gone (≤ 0.3 % per run in the 94 s phases; before, up to 35 %), but lag p95 misses its 20 % in 6 of 24 directions, by 2 to 46 ms. It isn't the first seconds of a phase, when the copies are still on: without each phase's first 10 s, 5 of the 6 still miss (3 kB/s down: 266 against 186 ms). No copies are sent by then, so the cause is Unknown. With `link_fix` off single directions also reach 268–280 ms at 3 kB/s, so it may be chance.
-- **Below 3 kB/s:** missed at 2 kB/s with the short queue and at 1.5 kB/s with the long one (2 kB/s with the long one met it, one run). The seconds with copies probably build a backlog that a line this slow hardly works off (Derived). `link_fix=0` is better there.
-- **On a line filled by other traffic with a long queue:** at most 2.5 points of frozen time and 125 ms of lag p95 worse than off, as long as the session works without it.
+- **From 4.5 kB/s each way, on a line of its own:** met. The lag misses of the 27th at 4.5 and 6 kB/s didn't come back in four runs each, so they were chance (Derived). The 60 ms queue wasn't run again.
+- **3 kB/s:** the freezes are gone (≤ 0.7 % per run; before, up to 35 %), but the avatar is shown later: lag p95 20 to 153 ms more in the median, over the bar in two of four directions. No copies are sent by then. The cause is Unknown; chance is unlikely, it was so in both days' runs (Derived).
+- **2 kB/s and below:** missed. `link_fix=0` is better there.
+- **A line filled by other traffic, 1000 ms queue:** down at 58 kB/s missed by 1.1 points in four runs, met in the two of the 27th. Single runs range from 2 to 14 % on and 2 to 11 % off, so this is undecided.
 
 ## Unknown
 - How long the lines of real players queue, and how often one is this slow.
@@ -95,7 +120,7 @@ At 60 ± 30 ms without loss the lag bar is missed up (320 against 228 ms). There
 - Loss in bursts of 150 ms: in a model (not in game) the copies are missing up to 20 % of the time at 3 % loss.
 
 ## `regress.sh` and tests (Observed)
-- `regress.sh` on the new DLL, idle PC: ALL PASS. At 60 ± 30 ms / 2 %: path_dev max 0.094, lag p95 323 ms, no freeze; at 150 ± 75 ms / 10 %: 0.258, 557 ms, 33 ms. The network simulator always models three copies, so only the relay runs above test the new rule.
-- `testmap.sh`: ALL PASS.
-- `make -C mod test` passes, with `test_adapt.c` for the rule. Of 141 mutants of `adapt.h` 13 survive, all of them `>` against `>=` at exact equality. The old DLL is the twin that fails the bar ("Before").
-- Three independent reviews of earlier versions of the rule. Its last changes (tighter limits, 10 s before the usual round trip is learned again, a first pause of 2 minutes) had no review of their own.
+- `regress.sh` on the final DLL, idle PC: ALL PASS (on `4ccc22fe` too). At 60 ± 30 ms / 2 %: path_dev max 0.081, lag p95 322 ms, freeze 12 ms; at 150 ± 75 ms / 10 %: 0.34, 562 ms, 22 ms. The network simulator always models three copies, so only the relay runs above test the new rule.
+- `testmap.sh`: ALL PASS (both).
+- `make -C mod test` passes, with `test_adapt.c` for the rule. Of 141 mutants of `4ccc22fe`'s `adapt.h` 13 survive, all of them `>` against `>=` at exact equality; of 17 more in the final change none. The old DLL is the twin that fails the bar ("Before").
+- Four independent reviews. The last one took the final change: it found that a line which turns slower for good would have stayed without copies for up to 16 minutes, and that a jam's leftovers could bring them back as it ended. Both are fixed and were checked again, in its models.
